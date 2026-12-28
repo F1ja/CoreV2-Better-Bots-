@@ -452,8 +452,8 @@ bool AFortPawn::SetShield(float NewShield)
     FFortGameplayAttributeData& ShieldData = Set->CurrentShield;
     // Before 6.01 no pawn function sets the shield. 1.11's Playground sets it by an effect: a player who comes back keeps
     // the ability system, whose aggregator still had the shield they died with, so written past it the HUD showed 50 and
-    // every hit went to the health. Best guess that the other old builds need it too; only Playground asks for it so far.
-    if (AFortGameModeAthena::IsPlayground())
+    // every hit went to the health. Best guess that the other old builds need it too; only Core's modes ask for it so far.
+    if (AFortGameModeAthena::IsCoreMode())
     {
         // A shield the pawn has is topped up by what is missing, as a potion does it, and a full one is left alone: overriding
         // it left the bar full and every hit went to the health (the second of two eliminations in a row). Why wasn't

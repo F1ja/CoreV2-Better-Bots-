@@ -27,6 +27,7 @@
 #include "FortAssetManager.h"
 #include "FortGameData.h"
 #include "FortKismetLibrary.h"
+#include "GameFramework/Volume.h"
 #include "FortRuntimeOptions.h"
 #include "Containers/StringConv.h"
 #include "Dom/JsonObject.h"
@@ -694,6 +695,16 @@ namespace
         FTimerHandle TimeElapsedTimer;
         // Playground: the match's end, PlaygroundLength from the bus on (also whether RunGamePhase has set the match up).
         FTimerHandle PlaygroundEndTimer;
+        // Lategame: the circles' centres (LategameCircles) once picked, the bus's heading and when it set off, who has their
+        // loadout, and the looks for the first circle (MoveLategameStorm).
+        TArray<FVector> LategameCenters;
+        bool bLategameCircles = false;
+        bool bLategameTeams = false;
+        float LategameBusYaw = 0.0f;
+        float LategameBusStart = 0.0f;
+        TSet<FWeakObjectPtr> LategameEquipped;
+        int32_t LategameLooks = 0;
+        FTimerHandle LategameTimer;
         // The tick after OnCurrentPlaylistLoaded; before 4.4, CheckMatchPlaylist's.
         FTimerHandle PlaylistTimer;
         // 7.30+: the placed spawners' vehicles spawned while ShouldSpawnVehicle's gate was open, rolled the tick after
@@ -2710,12 +2721,12 @@ static int32_t MatchCapacity(AFortGameModeAthena* GameMode)
         const int32_t Teams = State->NumTeams * State->NumPlayersPerTeam;
         if (Teams > 0)
         {
-            return AFortGameModeAthena::IsPlayground() ? FMath::Min(Teams, AFortGameModeAthena::PlaygroundMaxPlayers) : Teams;
+            return AFortGameModeAthena::IsCoreMode() ? FMath::Min(Teams, AFortGameModeAthena::GetCoreModeMaxPlayers()) : Teams;
         }
     }
-    if (AFortGameModeAthena::IsPlayground())
+    if (AFortGameModeAthena::IsCoreMode())
     {
-        return AFortGameModeAthena::PlaygroundMaxPlayers;
+        return AFortGameModeAthena::GetCoreModeMaxPlayers();
     }
     AGameSession* Session = static_cast<AGameSession*>(GameMode->GameSession);
     const UObject* Default = Session && AGameSession::HasMaxPlayers() ? Session->GetClass()->GetDefaultObject(false) : nullptr;
@@ -3104,9 +3115,9 @@ static void OpenMatch(AFortGameModeAthena* GameMode, FWarmupWatch& Watch)
         return;
     }
     int32_t Room = FMath::Min(Watch.MaxPlayers, State->NumTeams * State->NumPlayersPerTeam);
-    if (AFortGameModeAthena::IsPlayground())
+    if (AFortGameModeAthena::IsCoreMode())
     {
-        Room = FMath::Min(Room, AFortGameModeAthena::PlaygroundMaxPlayers);
+        Room = FMath::Min(Room, AFortGameModeAthena::GetCoreModeMaxPlayers());
     }
     if (Room <= 0)
     {
@@ -5000,16 +5011,415 @@ static void CheckTeamSwitches(AFortGameModeAthena* GameMode)
     }
 }
 
-bool AFortGameModeAthena::IsPlayground()
+// Whether this server has Core's modes, and the match's playlist is PlaylistId.
+static bool IsCoreModePlaylist(int32_t PlaylistId)
 {
-    static const bool bPlayground = Configuration::Get().bPlayground && Configuration::Get().IsBattleRoyale() && Packed::Changelist() == PlaygroundChangelist;
-    if (!bPlayground || Configuration::Get().bPlaygroundEveryMatch)
+    static const bool bModes = Configuration::Get().bPlayground && Configuration::Get().IsBattleRoyale() && Packed::Changelist() == PlaygroundChangelist;
+    if (!bModes)
     {
-        return bPlayground;
+        return false;
+    }
+    if (Configuration::Get().bPlaygroundEveryMatch || Configuration::Get().bLategameEveryMatch)
+    {
+        return PlaylistId == (Configuration::Get().bLategameEveryMatch ? AFortGameModeAthena::LategamePlaylistId : AFortGameModeAthena::PlaygroundPlaylistId);
     }
     UWorld* const World = Natives::GWorld ? static_cast<UWorld*>(GWorld) : nullptr;
     const AFortGameModeAthena* const GameMode = World ? Cast<AFortGameModeAthena>(reinterpret_cast<UObject*>(World->GetAuthGameMode())) : nullptr;
-    return GameMode && GameMode->CurrentPlaylistId == PlaygroundPlaylistId;
+    return GameMode && GameMode->CurrentPlaylistId == PlaylistId;
+}
+
+bool AFortGameModeAthena::IsPlayground()
+{
+    return IsCoreModePlaylist(PlaygroundPlaylistId);
+}
+
+bool AFortGameModeAthena::IsLategame()
+{
+    return IsCoreModePlaylist(LategamePlaylistId);
+}
+
+TArray<AFortGameModeAthena::FLategameItem> AFortGameModeAthena::PickLategameLoadout()
+{
+    TArray<FLategameItem> Items;
+#if WITH_SERVER_CODE
+    // 1.11's own loot (Athena/Items). Each line is one choice.
+    struct FChoice
+    {
+        const wchar_t* Name;
+        int32_t Count;
+        const wchar_t* Ammo;
+        int32_t AmmoCount;
+    };
+    static constexpr const wchar_t* Medium = L"Ammo/AthenaAmmoDataBulletsMedium";
+    static constexpr const wchar_t* Shells = L"Ammo/AthenaAmmoDataShells";
+    static constexpr const wchar_t* Heavy = L"Ammo/AthenaAmmoDataBulletsHeavy";
+    static constexpr const wchar_t* Rockets = L"Ammo/AmmoDataRockets";
+    static constexpr FChoice Rifles[] = { { L"Weapons/WID_Assault_Auto_Athena_R_Ore_T03", 1, Medium, 300 }, { L"Weapons/WID_Assault_AutoHigh_Athena_VR_Ore_T03", 1, Medium, 300 },
+        { L"Weapons/WID_Assault_AutoHigh_Athena_SR_Ore_T03", 1, Medium, 300 }, { L"Weapons/WID_Assault_SemiAuto_Athena_R_Ore_T03", 1, Medium, 300 },
+        { L"Weapons/WID_Assault_Surgical_Athena_VR_Ore_T03", 1, Medium, 300 } };
+    static constexpr FChoice Shotguns[] = { { L"Weapons/WID_Shotgun_SemiAuto_Athena_R_Ore_T03", 1, Shells, 60 }, { L"Weapons/WID_Shotgun_SemiAuto_Athena_VR_Ore_T03", 1, Shells, 60 } };
+    static constexpr FChoice Heavies[] = { { L"Weapons/WID_Sniper_BoltAction_Scope_Athena_R_Ore_T03", 1, Heavy, 30 }, { L"Weapons/WID_Sniper_BoltAction_Scope_Athena_VR_Ore_T03", 1, Heavy, 30 },
+        { L"Weapons/WID_Sniper_BoltAction_Scope_Athena_SR_Ore_T03", 1, Heavy, 30 }, { L"Weapons/WID_Launcher_Rocket_Athena_R_Ore_T03", 1, Rockets, 12 },
+        { L"Weapons/WID_Launcher_Rocket_Athena_VR_Ore_T03", 1, Rockets, 12 }, { L"Weapons/WID_Launcher_Rocket_Athena_SR_Ore_T03", 1, Rockets, 12 } };
+    static constexpr FChoice Shields[] = { { L"Consumables/Shields/Athena_Shields", 2, nullptr, 0 }, { L"Consumables/ShieldSmall/Athena_ShieldSmall", 6, nullptr, 0 } };
+    static constexpr FChoice Heals[] = { { L"Consumables/Medkit/Athena_Medkit", 3, nullptr, 0 }, { L"Consumables/Bandage/Athena_Bandage", 5, nullptr, 0 },
+        { L"Consumables/PurpleStuff/Athena_PurpleStuff", 2, nullptr, 0 } };
+    const auto Add = [&Items](const FString& Name, int32_t Count)
+    {
+        // Path.Name, the last part twice.
+        int32_t Slash = Name.Len() - 1;
+        while (Slash > 0 && Name[Slash] != L'/')
+        {
+            --Slash;
+        }
+        const FString Path = FString(L"/Game/Athena/Items/") + Name + L"." + Name.Mid(Slash + 1);
+        if (UFortWorldItemDefinition* const Definition = LoadObject<UFortWorldItemDefinition>(nullptr, *Path))
+        {
+            Items.Add({ Definition, Count });
+            return;
+        }
+        UE_LOG(LogFortGameModeAthena, Error, TEXT("Lategame: this build has no %s"), *Path);
+    };
+    const auto Pick = [&Add](const FChoice* Choices, int32_t Num)
+    {
+        const FChoice& Choice = Choices[FMath::Rand() % Num];
+        Add(FString(Choice.Name), Choice.Count);
+        if (Choice.Ammo)
+        {
+            Add(FString(Choice.Ammo), Choice.AmmoCount);
+        }
+    };
+    Pick(Rifles, static_cast<int32_t>(std::size(Rifles)));
+    Pick(Shotguns, static_cast<int32_t>(std::size(Shotguns)));
+    Pick(Heavies, static_cast<int32_t>(std::size(Heavies)));
+    Pick(Shields, static_cast<int32_t>(std::size(Shields)));
+    Pick(Heals, static_cast<int32_t>(std::size(Heals)));
+    constexpr int32_t Materials = 500;
+    if (UFortGameData* const GameData = UFortAssetManager::Get().GetGameData())
+    {
+        for (UFortWorldItemDefinition* const Material : { GameData->GetWoodItemDefinition(), GameData->GetStoneItemDefinition(), GameData->GetMetalItemDefinition() })
+        {
+            if (Material)
+            {
+                Items.Add({ Material, Materials });
+            }
+        }
+    }
+#endif
+    return Items;
+}
+
+bool AFortGameModeAthena::GetLategameZone(FVector& OutCenter, float& OutRadius) const
+{
+    const TArray<FVector>& Centers = MatchEventsOf(this).LategameCenters;
+    if (Centers.Num() == 0)
+    {
+        return false;
+    }
+    OutCenter = Centers[0];
+    OutRadius = LategameCircles[0].Radius;
+    return true;
+}
+
+#if WITH_SERVER_CODE
+// The zone: around a placed container (so on land, with loot), the one of a few picked at random with the most others near
+// it. The later circles each lie at random inside the one before.
+static bool PickLategameZone(AFortGameModeAthena* Athena, AFortAthenaMapInfo* MapInfo)
+{
+    FMatchEvents& Events = MatchEventsOf(Athena);
+    if (Events.LategameCenters.Num() > 0)
+    {
+        return true;
+    }
+    // Only over the island: the warmup island has containers of its own.
+    FVector Middle;
+    FVector Extent;
+    if (AVolume* const DropVolume = AFortAthenaMapInfo::HasAircraftDropVolume() ? static_cast<AVolume*>(MapInfo->AircraftDropVolume) : nullptr)
+    {
+        DropVolume->GetActorBounds(false, Middle, Extent);
+    }
+    else if (const FBox2D DropZone = AFortAthenaMapInfo::HasAircraftDropZone() ? static_cast<FBox2D>(MapInfo->AircraftDropZone) : FBox2D(); DropZone.bIsValid)
+    {
+        Middle = FVector((DropZone.MinX + DropZone.MaxX) * 0.5f, (DropZone.MinY + DropZone.MaxY) * 0.5f, 0.0f);
+        Extent = FVector((DropZone.MaxX - DropZone.MinX) * 0.5f, (DropZone.MaxY - DropZone.MinY) * 0.5f, 0.0f);
+    }
+    // Away from the island's edge.
+    constexpr float Inner = 0.75f;
+    const bool bKnown = Extent.X > 0.0f && Extent.Y > 0.0f;
+    TArray<FVector> Spots;
+    for (ABuildingContainer* const Container : GetPlacedContainers(Athena->GetWorld()))
+    {
+        const FVector Location = Container->GetTransform().GetLocation();
+        const bool bPlaced = FMath::Abs(Location.X) > 1.0f || FMath::Abs(Location.Y) > 1.0f;
+        if (bPlaced && (!bKnown || (FMath::Abs(Location.X - Middle.X) < Extent.X * Inner && FMath::Abs(Location.Y - Middle.Y) < Extent.Y * Inner)))
+        {
+            Spots.Add(Location);
+        }
+    }
+    if (Spots.Num() == 0)
+    {
+        return false;
+    }
+    constexpr int32_t Candidates = 3;
+    const float Radius = AFortGameModeAthena::LategameCircles[1].Radius;
+    FVector Center = Spots[0];
+    int32_t Most = 0;
+    for (int32_t Try = 0; Try < Candidates; ++Try)
+    {
+        const FVector& Candidate = Spots[FMath::Rand() % Spots.Num()];
+        int32_t Near = 0;
+        for (const FVector& Spot : Spots)
+        {
+            Near += (Spot.X - Candidate.X) * (Spot.X - Candidate.X) + (Spot.Y - Candidate.Y) * (Spot.Y - Candidate.Y) < Radius * Radius ? 1 : 0;
+        }
+        if (Near > Most)
+        {
+            Most = Near;
+            Center = Candidate;
+        }
+    }
+    for (int32_t Index = 0; Index < static_cast<int32_t>(std::size(AFortGameModeAthena::LategameCircles)); ++Index)
+    {
+        if (Index > 0)
+        {
+            constexpr float Spread = 0.6f;
+            const float Room = (AFortGameModeAthena::LategameCircles[Index - 1].Radius - AFortGameModeAthena::LategameCircles[Index].Radius) * Spread;
+            const float Angle = FMath::FRand() * 2.0f * 3.14159265f;
+            const float Distance = FMath::Sqrt(FMath::FRand()) * Room;
+            Center = FVector(Center.X + FMath::Cos(Angle) * Distance, Center.Y + FMath::Sin(Angle) * Distance, Center.Z);
+        }
+        Events.LategameCenters.Add(Center);
+    }
+    Events.LategameBusYaw = FMath::FRand() * 360.0f;
+    UE_LOG(LogFortGameModeAthena, Log, TEXT("Lategame: the zone is at (%.0f, %.0f, %.0f), with %d containers near it of the %d on the island%s"), Events.LategameCenters[0].X, Events.LategameCenters[0].Y,
+        Events.LategameCenters[0].Z, Most, Spots.Num(), bKnown ? L"" : L" (no drop zone or volume to tell the island by)");
+    return true;
+}
+
+static void SetLategameCircles(AFortAthenaMapInfo* MapInfo)
+{
+    if (!AFortAthenaMapInfo::HasSafeZoneDefinitions())
+    {
+        UE_LOG(LogFortGameModeAthena, Error, TEXT("Lategame: the map info has no storm circles to set"));
+        return;
+    }
+    // The value alone, without the row that scales it.
+    const auto Set = [](FScalableFloat& Scalable, float Value)
+    {
+        FCurveTableRowHandle& Curve = Scalable.Curve;
+        Curve.CurveTable = nullptr;
+        Scalable.Value = Value;
+    };
+    if (AFortAthenaMapInfo::HasSafeZoneStartDelay())
+    {
+        Set(MapInfo->GetMember_SafeZoneStartDelay(), 2.0f);
+    }
+    TStructArray<FFortSafeZoneDefinition>& Definitions = MapInfo->SafeZoneDefinitions;
+    constexpr int32_t NumCircles = static_cast<int32_t>(std::size(AFortGameModeAthena::LategameCircles));
+    for (int32_t Index = 0; Index < Definitions.Num(); ++Index)
+    {
+        // The build's last circle is the last one, whatever its number is.
+        const AFortGameModeAthena::FLategameCircle& Circle = AFortGameModeAthena::LategameCircles[Index + 1 == Definitions.Num() ? NumCircles - 1 : FMath::Min(Index, NumCircles - 1)];
+        Set(Definitions[Index].GetMember_WaitTime(), Circle.WaitTime);
+        Set(Definitions[Index].GetMember_ShrinkTime(), Circle.ShrinkTime);
+        Set(Definitions[Index].GetMember_Radius(), Circle.Radius);
+    }
+}
+
+// The bus flies over the zone alone. 🟡 1.11's aircraft wasn't read: its path is a FlightInfo of its own or members of the
+// actor (what is there is logged), which the server and each client move it by, and the drop times are the actor's.
+static void SetLategameBus(AFortGameModeAthena* Athena, AFortAthenaAircraft* Aircraft)
+{
+    FMatchEvents& Events = MatchEventsOf(Athena);
+    const float Now = Athena->GetWorld()->GetTimeSeconds();
+    const bool bFirst = Events.LategameBusStart <= 0.0f;
+    if (bFirst)
+    {
+        Events.LategameBusStart = Now;
+    }
+    UObject* const Object = reinterpret_cast<UObject*>(Aircraft);
+    UClass* const Class = Object->GetClass();
+    const float Yaw = Events.LategameBusYaw;
+    const float Radians = Yaw * 3.14159265f / 180.0f;
+    const FVector& Center = Events.LategameCenters[0];
+    constexpr float Lead = AFortGameModeAthena::LategameBusLead;
+    constexpr float DropEnd = Lead + 2.0f * AFortGameModeAthena::LategameBusReach / AFortGameModeAthena::LategameBusSpeed;
+    constexpr float FlightEnd = DropEnd + 5.0f;
+    constexpr float Back = AFortGameModeAthena::LategameBusReach + Lead * AFortGameModeAthena::LategameBusSpeed;
+    FString Written;
+    const auto Write = [&Written]<class T>(UStruct* Owner, void* Container, const wchar_t* Name, const T& Value)
+    {
+        UProperty* const Property = Owner->FindPropertyByName(FName(Name, FNAME_Find));
+        if (!Property || static_cast<int32_t>(Property->ElementSize) != static_cast<int32_t>(sizeof(T)))
+        {
+            return false;
+        }
+        *Property->ContainerPtrToValuePtr<T>(Container) = Value;
+        Written += Written.IsEmpty() ? L"" : L", ";
+        Written += Name;
+        return true;
+    };
+    UStructProperty* const InfoProperty = Cast<UStructProperty>(Class->FindPropertyByName(FName(L"FlightInfo", FNAME_Find)));
+    UScriptStruct* const InfoStruct = InfoProperty ? static_cast<UScriptStruct*>(InfoProperty->Struct) : nullptr;
+    UStruct* const Owner = InfoStruct ? static_cast<UStruct*>(InfoStruct) : static_cast<UStruct*>(Class);
+    void* const Path = InfoStruct ? InfoProperty->ContainerPtrToValuePtr<void>(Object) : static_cast<void*>(Object);
+    // As high as the game has it.
+    FVector Start = Aircraft->GetTransform().GetLocation();
+    Start.X = Center.X - FMath::Cos(Radians) * Back;
+    Start.Y = Center.Y - FMath::Sin(Radians) * Back;
+    FRotator Rotation;
+    Rotation.Yaw = Yaw;
+    const bool bPath = Write(Owner, Path, L"FlightStartLocation", Start) && Write(Owner, Path, L"FlightStartRotation", Rotation) && Write(Owner, Path, L"FlightSpeed", AFortGameModeAthena::LategameBusSpeed);
+    Write(Owner, Path, L"TimeTillFlightEnd", FlightEnd);
+    Write(Owner, Path, L"TimeTillDropStart", Lead);
+    Write(Owner, Path, L"TimeTillDropEnd", DropEnd);
+    Write(Class, Object, L"FlightStartTime", Events.LategameBusStart);
+    Write(Class, Object, L"FlightEndTime", Events.LategameBusStart + FlightEnd);
+    const bool bTimes = Write(Class, Object, L"DropStartTime", Events.LategameBusStart + Lead);
+    Write(Class, Object, L"DropEndTime", Events.LategameBusStart + DropEnd);
+    Aircraft->ForceNetUpdate();
+    if (!bFirst)
+    {
+        return;
+    }
+    if (bPath && bTimes)
+    {
+        UE_LOG(LogFortGameModeAthena, Log, TEXT("Lategame: the bus flies over the zone at yaw %.0f, its doors open from %.0f s to %.0f s (%s%s)"), Yaw, Lead, DropEnd, InfoStruct ? L"FlightInfo: " : L"", *Written);
+        return;
+    }
+    FString Members;
+    for (TFieldIterator<UProperty> It(Class); It; ++It)
+    {
+        const FString Name = It->GetName();
+        Members += Name.StartsWith(L"b") && Members.Len() > 1500 ? FString() : FString(L" ") + Name;
+    }
+    UE_LOG(LogFortGameModeAthena, Error, TEXT("Lategame: the bus keeps (part of) its own path, only written: %s. %s has:%s"), Written.IsEmpty() ? L"nothing" : *Written, *Class->GetName(), *Members);
+}
+
+// The storm's centres are the build's: it picks them all as the storm starts, and gives the circle each as its phase begins.
+// They are the zone's from then on; a circle the build has begun already gets its own here. Looked at until the first
+// circle is there, for a minute at most (all match long if the build has no centres to set ahead): nothing on 1.11 tells
+// when a circle comes (OnSafeZoneUpdated is 4.1's).
+static void MoveLategameStorm(AFortGameModeAthena* Athena)
+{
+    constexpr float LookInterval = 0.5f;
+    constexpr int32_t MostLooks = 120;
+    FMatchEvents& Events = MatchEventsOf(Athena);
+    const TArray<FVector>& Centers = Events.LategameCenters;
+    if (Centers.Num() == 0)
+    {
+        return;
+    }
+    const auto CenterOf = [&Centers](int32_t Phase) { return Centers[FMath::Clamp(Phase, 0, Centers.Num() - 1)]; };
+    TArray<FVector>* const Locations = AFortGameModeAthena::HasSafeZoneLocations() ? &Athena->GetMember_SafeZoneLocations() : nullptr;
+    const int32_t NumLocations = Locations ? Locations->Num() : 0;
+    for (int32_t Index = 0; Index < NumLocations; ++Index)
+    {
+        (*Locations)[Index].X = CenterOf(Index).X;
+        (*Locations)[Index].Y = CenterOf(Index).Y;
+    }
+    AFortSafeZoneIndicator* const Indicator = static_cast<AFortSafeZoneIndicator*>(Athena->SafeZoneIndicator);
+    if (Indicator && static_cast<float>(Indicator->NextRadius) > 0.0f)
+    {
+        const int32_t Phase = Athena->SafeZonePhase;
+        FVector Next = AFortSafeZoneIndicator::HasNextCenter() ? static_cast<FVector>(Indicator->NextCenter) : FVector();
+        const FVector Wanted = CenterOf(Phase);
+        const bool bMoved = AFortSafeZoneIndicator::HasNextCenter() && (FMath::Abs(Next.X - Wanted.X) > 100.0f || FMath::Abs(Next.Y - Wanted.Y) > 100.0f);
+        if (bMoved)
+        {
+            Next.X = Wanted.X;
+            Next.Y = Wanted.Y;
+            Indicator->NextCenter = Next;
+            Indicator->ForceNetUpdate();
+        }
+        if (NumLocations == 0)
+        {
+            Events.LategameLooks = 0;
+            SetGameModeTimer(Athena, Events.LategameTimer, LookInterval, &MoveLategameStorm);
+            if (!bMoved)
+            {
+                return;
+            }
+        }
+        UE_LOG(LogFortGameModeAthena, Log, TEXT("Lategame: the storm closes on the zone: phase %d, radius %.0f to %.0f around (%.0f, %.0f)%s, %d centres set"), Phase, static_cast<float>(Indicator->Radius),
+            static_cast<float>(Indicator->NextRadius), Wanted.X, Wanted.Y, bMoved ? L", moved there" : L"", NumLocations);
+        return;
+    }
+    if (++Events.LategameLooks < MostLooks)
+    {
+        SetGameModeTimer(Athena, Events.LategameTimer, LookInterval, &MoveLategameStorm);
+        return;
+    }
+    UE_LOG(LogFortGameModeAthena, Error, TEXT("Lategame: no storm circle to move after %d looks (%s, %d centres)"), Events.LategameLooks, Indicator ? L"there is one" : L"there is none", NumLocations);
+}
+#endif
+
+void AFortGameModeAthena::PrepareLategame()
+{
+#if WITH_SERVER_CODE
+    AFortGameStateAthena* const GameState = IsLategame() ? AthenaGameStateOf(this) : nullptr;
+    AFortAthenaMapInfo* const MapInfo = GameState ? static_cast<AFortAthenaMapInfo*>(GameState->MapInfo) : nullptr;
+    if (!MapInfo)
+    {
+        return;
+    }
+    if (GameState->GamePhase < EAthenaGamePhase::GetAircraft())
+    {
+        return;
+    }
+    FMatchEvents& Events = MatchEventsOf(this);
+    if (!PickLategameZone(this, MapInfo))
+    {
+        UE_LOG(LogFortGameModeAthena, Error, TEXT("Lategame: no placed container on the island to put the zone around, the match keeps the build's bus and storm"));
+        return;
+    }
+    if (!Events.bLategameCircles)
+    {
+        Events.bLategameCircles = true;
+        SetLategameCircles(MapInfo);
+    }
+    if (GameState->GamePhase != EAthenaGamePhase::GetAircraft())
+    {
+        return;
+    }
+    for (AActor* const Actor : UGameplayStatics::GetAllActorsOfClass(this, AFortAthenaAircraft::StaticClass()))
+    {
+        SetLategameBus(this, static_cast<AFortAthenaAircraft*>(Actor));
+    }
+#endif
+}
+
+void AFortGameModeAthena::ScheduleLategameLoadout(AFortPlayerController* Player)
+{
+#if WITH_SERVER_CODE
+    UWorld* const World = Player ? GetWorld() : nullptr;
+    FMatchEvents& Events = MatchEventsOf(this);
+    const FWeakObjectPtr Key(reinterpret_cast<UObject*>(Player));
+    if (!World || Events.LategameEquipped.Contains(Key))
+    {
+        return;
+    }
+    Events.LategameEquipped.Add(Key);
+    // Once the game has the new pawn skydiving.
+    constexpr float Delay = 1.0f;
+    FTimerHandle Handle;
+    World->GetTimerManager().SetTimer(Handle, FTimerDelegate::CreateWeakLambda(Player, [Player]()
+    {
+        AFortPawn* const Pawn = Cast<AFortPawn>(reinterpret_cast<UObject*>(Player->GetPawn()));
+        if (!Pawn || Pawn->IsDead())
+        {
+            return;
+        }
+        FString Given;
+        for (const FLategameItem& Item : PickLategameLoadout())
+        {
+            UFortKismetLibrary::K2_GiveItemToPlayer(Player, Item.Definition, Item.Count, false, 1, true, true);
+            Given += FString::Printf(TEXT("%s%d %s"), Given.IsEmpty() ? TEXT("") : TEXT(", "), Item.Count, *Item.Definition->GetName());
+        }
+        Pawn->SetShield(LategameShield);
+        UE_LOG(LogFortGameModeAthena, Log, TEXT("Lategame: %s has %.0f shield and %s"), *Player->GetName(), Pawn->GetShield(), *Given);
+    }), Delay, false);
+#endif
 }
 
 static void GivePlaygroundEliminationItems(AController* Eliminator)
@@ -5212,7 +5622,7 @@ bool AFortGameModeAthena::IsRespawningAllowed(AFortPlayerState* PlayerState)
 
 bool AFortGameModeAthena::GetDBNOEnabled(AFortPlayerState* PlayerState)
 {
-    if (IsPlayground())
+    if (IsCoreMode())
     {
         return false;
     }
@@ -5460,7 +5870,7 @@ static void SlowPlaygroundStorm(AFortGameModeAthena* Athena)
 #endif
 }
 
-// Playground is everyone against everyone, and the game lets no one hurt their own team: as the bus leaves, a player who
+// Core's modes are everyone against everyone, and the game lets no one hurt their own team: as the bus leaves, a player who
 // shares a team (a duo's or a squad's playlist) moves to one of their own, the way the game puts a joining player on theirs
 // (AttemptChangeTeamInfoForController). In a solo playlist everyone already has one.
 // 🟡 Best guess: whether 1.11's SetTeam moves the player's count in the alive teams itself wasn't read, so Core moves what
@@ -5809,6 +6219,21 @@ static void RunGamePhase(AFortGameModeAthena* Athena)
         SlowPlaygroundStorm(Athena);
         SplitPlaygroundTeams(Athena);
     }
+#if WITH_SERVER_CODE
+    if (AFortGameModeAthena::IsLategame() && Phase >= EAthenaGamePhase::GetAircraft() && Phase < EAthenaGamePhase::GetEndGame())
+    {
+        if (!Events.bLategameTeams)
+        {
+            Events.bLategameTeams = true;
+            SplitPlaygroundTeams(Athena);
+        }
+        Athena->PrepareLategame();
+        if (Phase == EAthenaGamePhase::GetSafeZones() && !Events.LategameTimer.IsValid())
+        {
+            MoveLategameStorm(Athena);
+        }
+    }
+#endif
     // The storm's circles as the match's playlist has them, once the bus is under way and again as the storm starts.
     if (Phase == EAthenaGamePhase::GetAircraft() || Phase == EAthenaGamePhase::GetSafeZones())
     {
@@ -5863,9 +6288,9 @@ static void RunGamePhase(AFortGameModeAthena* Athena)
         ApplyMatchPlaylist(Athena);
         SpawnPlaylistLlamas(Athena);
         // OnGivenMatchAssignment may have made room for more.
-        if (AFortGameModeAthena::IsPlayground() && AFortGameModeAthena::HasMaxPlayerCount() && Athena->MaxPlayerCount > AFortGameModeAthena::PlaygroundMaxPlayers)
+        if (AFortGameModeAthena::IsCoreMode() && AFortGameModeAthena::HasMaxPlayerCount() && Athena->MaxPlayerCount > AFortGameModeAthena::GetCoreModeMaxPlayers())
         {
-            Athena->MaxPlayerCount = AFortGameModeAthena::PlaygroundMaxPlayers;
+            Athena->MaxPlayerCount = AFortGameModeAthena::GetCoreModeMaxPlayers();
         }
     }
 
@@ -5929,8 +6354,9 @@ void AFortGameModeAthena::BindMatchEvents()
     Events.bPawnsBound = PawnDiedHandler != nullptr;
     if (Configuration::Get().bPlayground)
     {
-        UE_LOG(LogFortGameModeAthena, Log, TEXT("Playground: %s"), Packed::Changelist() != PlaygroundChangelist ? L"off, -CorePlayground is for 1.11 (CL-3807424) alone"
-            : Configuration::Get().bPlaygroundEveryMatch ? L"on, for every match" : L"on, for the matches of the lobby's Speedy Storm queue (playlist 14)");
+        UE_LOG(LogFortGameModeAthena, Log, TEXT("Core's modes: %s"), Packed::Changelist() != PlaygroundChangelist ? L"off, -CorePlayground is for 1.11 (CL-3807424) alone"
+            : Configuration::Get().bLategameEveryMatch ? L"every match is Lategame" : Configuration::Get().bPlaygroundEveryMatch ? L"every match is Playground"
+            : L"Playground in the lobby's Shooting Test #1 queue (playlist 15), Lategame in its Blitz queue (playlist 19)");
     }
     // The last world's match may have gone without its EndGame.
     SetMatchGarbageCollection(this, false);
@@ -6030,6 +6456,8 @@ void AFortGameModeAthena::HandleGamePhaseChanged()
         // The manager that still waited for the match's bot settings: none can be forced any more.
         MakeServerBotManager(this, GameState, false);
         UAthenaNavSystem::RemoveNavigationLocks(GetWorld(), true, L"as the aircraft starts");
+        // Before the bus, if it is there already, replicates with the build's path; RunGamePhase does it again.
+        PrepareLategame();
     }
     if (!Events.PhaseTimer.IsValid())
     {
@@ -7460,6 +7888,10 @@ void AFortGameModeAthena::OnPlayerPossessedPawn(AFortPlayerController* Player, A
     if (Pawn && GameState && GameState->GamePhase >= EAthenaGamePhase::GetWarmup() && GameState->GamePhase < EAthenaGamePhase::GetEndGame())
     {
         GiveMutatorStartingItems(this, reinterpret_cast<AController*>(Player), GameState->GamePhase == EAthenaGamePhase::GetAircraft());
+    }
+    if (Pawn && GameState && IsLategame() && GameState->GamePhase >= EAthenaGamePhase::GetAircraft() && GameState->GamePhase < EAthenaGamePhase::GetEndGame())
+    {
+        ScheduleLategameLoadout(Player);
     }
     TryToApplyGameplayEffect(Cast<AFortPlayerPawn>(reinterpret_cast<UObject*>(Pawn)));
 #endif

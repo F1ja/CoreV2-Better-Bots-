@@ -2031,8 +2031,8 @@ void FCoreAthenaBotManager::StartBotMatchIfAsked()
             UE_LOG(LogAthenaBots, Log, TEXT("Battle Royale bots: reglages.txt says parties_auto = %s"), bAuto ? L"oui" : L"non");
         }
     }
-    // The Playground is for playing: no match of bots alone there, whatever the file says.
-    if (!Configuration::Get().bBotMatch || !bEnabled || AFortGameModeAthena::IsPlayground())
+    // Core's modes are for playing: no match of bots alone there, whatever the file says.
+    if (!Configuration::Get().bBotMatch || !bEnabled || AFortGameModeAthena::IsCoreMode())
     {
         return;
     }
@@ -2121,7 +2121,7 @@ void FCoreAthenaBotManager::ReadPlaylistTeams()
         TeamSize = Forced;
         Teams = 100 / Forced;
     }
-    if (AFortGameModeAthena::IsPlayground())
+    if (AFortGameModeAthena::IsCoreMode())
     {
         // Everyone for themselves, whatever the playlist's squads: a bot alone on its team is out at once, never down.
         TeamSize = 1;
@@ -2149,9 +2149,9 @@ int32_t FCoreAthenaBotManager::MatchCapacity() const
     {
         PlaylistMaxPlayers = FMath::Min(static_cast<int32_t>(Playlist->MaxPlayers), PlaylistMaxPlayers);
     }
-    if (AFortGameModeAthena::IsPlayground())
+    if (AFortGameModeAthena::IsCoreMode())
     {
-        PlaylistMaxPlayers = AFortGameModeAthena::PlaygroundMaxPlayers;
+        PlaylistMaxPlayers = AFortGameModeAthena::GetCoreModeMaxPlayers();
     }
     const int32_t Slots = PlaylistTeams > 0 ? PlaylistTeams * PlaylistTeamSize : Athena ? Athena->GetMatchCapacity() : 0;
     return Slots > 0 ? FMath::Min(Slots, PlaylistMaxPlayers) : 0;
@@ -2920,6 +2920,11 @@ void FCoreAthenaBotManager::OnAircraftPhaseStarted(float Now)
     StartBrains(Now);
     AFortGameModeAthena* Athena = GetGameMode();
     AFortGameStateAthena* GameState = AthenaGameStateOf(Athena);
+    // Lategame's bus: its drop times are read below.
+    if (Athena)
+    {
+        Athena->PrepareLategame();
+    }
     AFortAthenaAircraft* Aircraft = nullptr;
     for (AActor* Actor : UGameplayStatics::GetAllActorsOfClass(Athena, AFortAthenaAircraft::StaticClass()))
     {
@@ -3060,6 +3065,21 @@ void FCoreAthenaBotManager::GatherLandingSpots()
         if (!bNearNamed)
         {
             LandingSpots.Add({ Center, 4500.0f, FString::Printf(L"chests at (%.0f, %.0f)", Center.X, Center.Y), LootAround(Center, 4500.0f), GunsAround(Center, 4500.0f), 0 });
+        }
+    }
+    // Lategame: only where the first circle leaves room, and its middle if there is no spot there.
+    FVector ZoneCenter;
+    float ZoneRadius = 0.0f;
+    if (AFortGameModeAthena::IsLategame() && GetGameMode() && GetGameMode()->GetLategameZone(ZoneCenter, ZoneRadius))
+    {
+        const float Room = ZoneRadius * 0.8f;
+        LandingSpots.RemoveAll([&](const FCoreAthenaBotLandingSpot& Spot)
+        {
+            return (Spot.Location.X - ZoneCenter.X) * (Spot.Location.X - ZoneCenter.X) + (Spot.Location.Y - ZoneCenter.Y) * (Spot.Location.Y - ZoneCenter.Y) > Room * Room;
+        });
+        if (LandingSpots.Num() == 0)
+        {
+            LandingSpots.Add({ ZoneCenter, Room * 0.5f, FString(L"the zone"), LootAround(ZoneCenter, Room), FMath::Max(GunsAround(ZoneCenter, Room), 1), 0 });
         }
     }
     // Stable: spots of equal loot keep the order they were found in.

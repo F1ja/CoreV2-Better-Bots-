@@ -83,6 +83,7 @@ public:
     static ptrdiff_t SafeZoneIndicatorOffset() { return Member_SafeZoneIndicator.IsAvailable() ? Member_SafeZoneIndicator.GetOffsetChecked() : -1; }
     // Each safe zone's center, picked when the storm starts (index: the phase).
     DefineUProperty(TArray<FVector>, SafeZoneLocations)
+    static bool HasSafeZoneLocations() { return Member_SafeZoneLocations.IsAvailable(); }
     // Whether they are made (the mutators are asked for them first, FortGameModeAthena_InitializeSafeZoneLocations).
     DefineUProperty(bool, bSafeZoneLocationsInitialized)
     static ptrdiff_t SafeZoneLocationsInitializedOffset() { return Member_bSafeZoneLocationsInitialized.IsAvailable() ? Member_bSafeZoneLocationsInitialized.GetOffsetChecked() : -1; }
@@ -403,15 +404,15 @@ public:
     static constexpr float DefaultRespawnHeight = 10000.0f;
 
     // Core's Playground on 1.11 (CL-3807424), which has no such playlist nor any respawn in a match: on a Battle Royale server
-    // started with -CorePlayground, a match of the Speedy Storm queue (PlaygroundPlaylistId; its own tables only speed the
-    // storm up), and with -CorePlayground=All any match. Known from the match's assignment on. Everyone against everyone, up to PlaygroundMaxPlayers; a player who dies comes back
+    // started with -CorePlayground, a match of the Shooting Test #1 queue (PlaygroundPlaylistId; 2.4's, 1.11 has no mode for
+    // it), and with -CorePlayground=All any match. Known from the match's assignment on. Everyone against everyone, up to PlaygroundMaxPlayers; a player who dies comes back
     // over that place PlaygroundRespawnDelay seconds later with their inventory, unless the storm killed them; the storm is
     // slowed to close at PlaygroundStormLength and the match ends at PlaygroundLength, both from the bus on; every placed
     // chest is there; chests and floor loot have rarer weapons, more shields and PlaygroundAmmoMultiplier times the ammo;
     // harvesting gives PlaygroundHarvestMultiplier times the materials; an elimination fills the eliminator's health and
     // shield, and a player comes back with PlaygroundRespawnShield.
     static bool IsPlayground();
-    static constexpr int32_t PlaygroundPlaylistId = 14;
+    static constexpr int32_t PlaygroundPlaylistId = 15;
     static constexpr int32_t PlaygroundMaxPlayers = 16;
     static constexpr float PlaygroundRespawnDelay = 5.0f;
     static constexpr float PlaygroundLength = 3600.0f;
@@ -442,6 +443,47 @@ public:
     // Server: Eliminator's pawn, if it still stands, has its full health and shield, and the elimination's materials and
     // ammo (what the inventory has no room for drops at its feet).
     static void RestorePlaygroundEliminator(AController* Eliminator);
+
+    // Core's Lategame on 1.11, which has no such mode either: with -CorePlayground, a match of the Blitz queue
+    // (LategamePlaylistId; 2.4.2's, 1.11 has no mode for it), and with -CorePlayground=Lategame any match. Up to
+    // LategameMaxPlayers, everyone against everyone, with one life. The bus only crosses a small zone picked at random where
+    // there are chests, the storm closes on it at once, and everyone leaves the bus with a full loadout of their own
+    // (PickLategameLoadout) and LategameShield.
+    static bool IsLategame();
+    static constexpr int32_t LategamePlaylistId = 19;
+    static constexpr int32_t LategameMaxPlayers = 25;
+    static constexpr float LategameShield = 100.0f;
+    // The circles: the first closes on the zone as the bus is through, the last on nothing.
+    struct FLategameCircle
+    {
+        float WaitTime;
+        float ShrinkTime;
+        float Radius;
+    };
+    static constexpr FLategameCircle LategameCircles[] = { { 1.0f, 15.0f, 24000.0f }, { 60.0f, 40.0f, 14000.0f }, { 45.0f, 40.0f, 8000.0f }, { 35.0f, 35.0f, 4500.0f },
+        { 25.0f, 30.0f, 2500.0f }, { 20.0f, 25.0f, 1200.0f }, { 15.0f, 25.0f, 0.0f } };
+    // The bus: its speed, how long it flies before the doors open, and how far either side of the zone's centre they are.
+    static constexpr float LategameBusSpeed = 2500.0f;
+    static constexpr float LategameBusLead = 10.0f;
+    static constexpr float LategameBusReach = 20000.0f;
+    struct FLategameItem
+    {
+        UFortWorldItemDefinition* Definition;
+        int32_t Count;
+    };
+    // An assault rifle, a shotgun, a sniper rifle or a launcher (all rare or better), a shield item, a healing item, their
+    // ammo and the materials.
+    static TArray<FLategameItem> PickLategameLoadout();
+    // Server: puts the zone, the storm's circles and the bus, once it is there, where the mode has them. Safe to call again.
+    void PrepareLategame();
+    // The first circle, once PrepareLategame picked it.
+    bool GetLategameZone(FVector& OutCenter, float& OutRadius) const;
+    // Server: Player's loadout and shield, once a match, shortly after they left the bus.
+    void ScheduleLategameLoadout(AFortPlayerController* Player);
+
+    // Either of Core's modes, both everyone for themselves, and the most players it takes (0 in any other match).
+    static bool IsCoreMode() { return IsPlayground() || IsLategame(); }
+    static int32_t GetCoreModeMaxPlayers() { return IsPlayground() ? PlaygroundMaxPlayers : IsLategame() ? LategameMaxPlayers : 0; }
 
     // Battle Royale's changes to a dead player's death report, after AFortPlayerControllerZone::PrepareDeathReport
     // filled it (AFortPlayerControllerAthena's override calls it; 1.9.1 and 1.10 strip it).

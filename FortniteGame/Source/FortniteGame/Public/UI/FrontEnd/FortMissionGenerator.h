@@ -29,7 +29,7 @@ public:
     DefineBitfieldUProperty(bUseOverridePlayerSpawnPadPlacementData)
     DefineUStructProperty(FFortPlayerSpawnPadPlacementData, OverridePlayerSpawnPadPlacementData)
 
-    // Core's, in the client only (Private/UI/FrontEnd/FortMissionGenerator.cpp): with -CorePlayground on 1.11, the lobby's
-    // Speedy Storm tile, whose queue Core's Playground is (AFortGameModeAthena::IsPlayground), says "Terrain de jeu".
-    static void StartPlaygroundTile();
+    // Core's, in the client only (Private/UI/FrontEnd/FortMissionGenerator.cpp): with -CorePlayground on 1.11, the lobby tiles
+    // of the queues of Core's modes (AFortGameModeAthena::IsPlayground, IsLategame) say "Terrain de jeu" and "Lategame".
+    static void StartModeTiles();
 };

@@ -28,13 +28,14 @@ struct FCoreConfiguration
     // -CoreBotTeamSize=N (testing only): a bots-only match plays teams of N (2 duos, 4 squads) whatever its playlist.
     int32_t BotTeamSize = 0;
 
-    // -CorePlayground: on 1.11, the lobby's Speedy Storm queue is Core's Playground, a mode that build doesn't have: its
-    // server's matches of that playlist are (AFortGameModeAthena::IsPlayground), and its client's tile says so
-    // (UFortMissionGenerator::StartPlaygroundTile). Nothing on any other build.
+    // -CorePlayground: on 1.11, two of the lobby's event queues that build has no mode for are Core's Playground (Shooting
+    // Test #1's) and Lategame (Blitz'): its server's matches of those playlists are (AFortGameModeAthena::IsPlayground,
+    // IsLategame), and its client's tiles say so (UFortMissionGenerator::StartModeTiles). Nothing on any other build.
     bool bPlayground = false;
 
-    // -CorePlayground=All: every match of the server is one, whatever its playlist.
+    // -CorePlayground=All and -CorePlayground=Lategame: every match of the server is the one or the other, whatever its playlist.
     bool bPlaygroundEveryMatch = false;
+    bool bLategameEveryMatch = false;
 
     bool IsBattleRoyale() const;
 };

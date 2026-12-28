@@ -133,6 +133,8 @@ public:
     // Where the bus may drop players: the island, which PickSupplyDropLocation keeps its points in.
     DefineUProperty(FBox2D, AircraftDropZone)
     DefineUProperty(AVolume*, AircraftDropVolume)
+    static bool HasAircraftDropZone() { return Member_AircraftDropZone.IsAvailable(); }
+    static bool HasAircraftDropVolume() { return Member_AircraftDropVolume.IsAvailable(); }
     // How high the bus flies over the map info (AthenaGameData's Default.Aircraft.Height row, which a playlist's own game
     // data replaces from 1.11).
     DefineUStructProperty(FScalableFloat, AircraftHeight)

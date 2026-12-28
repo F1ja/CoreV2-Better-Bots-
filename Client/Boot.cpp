@@ -117,7 +117,7 @@ static void Start()
         AFortPlayerController::HookEditActions();
         UFortAsyncAction_ShowPartyDialog::HookNatives();
         UFortPartyContext::StartAthenaPartyBar();
-        UFortMissionGenerator::StartPlaygroundTile();
+        UFortMissionGenerator::StartModeTiles();
         ACharacter::HookCheatMovement();
         ACharacter::OnCheatMovement = &UFortCheatManager::OnCheatMovement;
         UFortCheatManager::StartDisguiseView();

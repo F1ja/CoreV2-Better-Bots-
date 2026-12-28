@@ -39,6 +39,11 @@ void Configuration::Load()
         {
             Current.bPlayground = true;
         }
+        if (EqualsNoCase(Argument, L"-CorePlayground=Lategame"))
+        {
+            Current.bPlayground = true;
+            Current.bLategameEveryMatch = true;
+        }
         if (EqualsNoCase(Argument, L"-CorePlayground=All"))
         {
             Current.bPlayground = true;

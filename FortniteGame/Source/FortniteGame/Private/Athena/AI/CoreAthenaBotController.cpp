@@ -3087,7 +3087,7 @@ void FCoreAthenaBotController::ApplyStartingHealth()
     Pawn->ForceMaxHealth(100.0f);
     Pawn->SetHealth(Settings.StartingHealth);
     Pawn->ForceMaxShield(100.0f);
-    Pawn->SetShield(Settings.StartingShield);
+    Pawn->SetShield(AFortGameModeAthena::IsLategame() ? AFortGameModeAthena::LategameShield : Settings.StartingShield);
 }
 
 void FCoreAthenaBotController::ApplyGameStateModifiers(AFortPlayerPawnAthena* Pawn)
@@ -3220,6 +3220,13 @@ void FCoreAthenaBotController::EnterAircraft(AFortAthenaAircraft* InAircraft, fl
     ClearInventory();
     // The Swap playlist's first loadout, given as the phase changed, before this (CoreV2 #964).
     AFortAthenaMutator_LoadoutSwap::GiveCurrentLoadoutToBot(this);
+    if (AFortGameModeAthena::IsLategame())
+    {
+        for (const AFortGameModeAthena::FLategameItem& Item : AFortGameModeAthena::PickLategameLoadout())
+        {
+            GiveGrantedItem(Item.Definition, Item.Count);
+        }
+    }
     SetTargeting(false);
     CurrentTarget = nullptr;
     WarmupRespawnTime = -1.0f;
