@@ -43,4 +43,6 @@ namespace Configuration
 {
     void Load();
     const FCoreConfiguration& Get();
+    // Matches of bots alone, turned on or off between two matches (reglages.txt).
+    void SetBotMatch(bool bOn);
 }

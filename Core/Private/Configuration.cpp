@@ -3,6 +3,7 @@
 
 #include <shellapi.h>
 #include <algorithm>
+#include <cstdio>
 #include <string>
 #include <string_view>
 
@@ -95,11 +96,46 @@ void Configuration::Load()
     }
 
     LocalFree(Arguments);
+
+    // The same as -CoreBotMatch without a command line: "parties_auto = oui" in C:\Users\<name>\bots_fortnite\reglages.txt.
+    wchar_t Home[MAX_PATH] = {};
+    const DWORD Length = GetEnvironmentVariableW(L"USERPROFILE", Home, MAX_PATH);
+    if (Current.bBotMatch || !Current.IsBattleRoyale() || Length == 0 || Length >= MAX_PATH)
+    {
+        return;
+    }
+    std::FILE* File = nullptr;
+    if (_wfopen_s(&File, (std::wstring(Home) + L"\\bots_fortnite\\reglages.txt").c_str(), L"rb") != 0 || !File)
+    {
+        return;
+    }
+    char Line[512];
+    while (std::fgets(Line, sizeof(Line), File))
+    {
+        std::string Plain;
+        for (const char* Letter = Line; *Letter && *Letter != '#'; ++Letter)
+        {
+            if (static_cast<unsigned char>(*Letter) > 32 && static_cast<unsigned char>(*Letter) < 127)
+            {
+                Plain += *Letter;
+            }
+        }
+        if (Plain == "parties_auto=oui")
+        {
+            Current.bBotMatch = true;
+        }
+    }
+    std::fclose(File);
 }
 
 bool FCoreConfiguration::IsBattleRoyale() const
 {
     return EqualsNoCase(Mode, L"BattleRoyale");
+}
+
+void Configuration::SetBotMatch(bool bOn)
+{
+    Current.bBotMatch = bOn;
 }
 
 const FCoreConfiguration& Configuration::Get()

@@ -403,7 +403,7 @@ void Boot::Initialize()
 #if defined(CORE_BUILD_NUMBER) && defined(CORE_COMMIT)
     Log::Info(L"Core V2 starting (build-{}, commit {:07x})", CORE_BUILD_NUMBER, static_cast<uint32_t>(CORE_COMMIT));
 #else
-    Log::Info(L"Core V2 starting (a local build)");
+    Log::Info(L"Core V2 starting (a local build, human bots v21)");
 #endif
     Log::Info(L"Made by Core, https://discord.gg/coreuni");
     DisableOpenSslShaExtensions();

@@ -7,6 +7,7 @@
 #include "Athena/AI/FortAthenaAIBotController.h"
 #include "Athena/AI/FortServerBotManagerAthena.h"
 #include "Building/BuildingContainer.h"
+#include "Building/BuildingWall.h"
 #include "Athena/AthenaBigBaseWall.h"
 #include "Athena/AthenaCapturePoint.h"
 #include "Athena/FortAthenaAircraft.h"
@@ -36,6 +37,7 @@
 #include "GameFramework/PlayerState.h"
 #include "GameplayEffect.h"
 #include "GameplayTagContainer.h"
+#include "HAL/PlatformProcess.h"
 #include "HAL/PlatformTime.h"
 #include "HAL/ThreadHeartBeat.h"
 #include "Heroes/FortHero.h"
@@ -1807,6 +1809,49 @@ TArray<uint8_t> FCoreAthenaBotManager::AliveTeams(bool bIncludeHumans) const
     return Teams;
 }
 
+// Always the same place, C:\Users\<name>\bots_fortnite: the launcher runs a copy of the DLLs from a folder that changes with
+// each build.
+static FString BrainDirectory()
+{
+#if WITH_SERVER_CODE
+    wchar_t Home[260] = {};
+    if (const DWORD Length = GetEnvironmentVariableW(L"USERPROFILE", Home, 260); Length > 0 && Length < 260)
+    {
+        const FString Fixed = FString(Home) + L"\\bots_fortnite";
+        if (CreateDirectoryW(*Fixed, nullptr) || GetLastError() == ERROR_ALREADY_EXISTS)
+        {
+            return Fixed + L"\\";
+        }
+    }
+#endif
+    return FPlatformProcess::GetModulesDirectory();
+}
+
+// reglages.txt, read again for each match.
+static BotBrain::FSettings ReadBrainSettings()
+{
+    BotBrain::FSettings Read;
+    std::string Text;
+#if WITH_SERVER_CODE
+    if (std::FILE* File = nullptr; _wfopen_s(&File, *(BrainDirectory() + L"reglages.txt"), L"rb") == 0 && File)
+    {
+        Text.resize(32 * 1024);
+        Text.resize(std::fread(Text.data(), 1, Text.size(), File));
+        std::fclose(File);
+    }
+#endif
+    Read.Read(Text);
+    return Read;
+}
+
+static FString WideOf(const std::string& Plain)
+{
+    return FString(std::wstring(Plain.begin(), Plain.end()).c_str());
+}
+
+// Matches of bots alone played since the server started.
+static int32_t BotMatchesPlayed = 0;
+
 void FCoreAthenaBotManager::Tick()
 {
 #if WITH_SERVER_CODE
@@ -1868,6 +1913,10 @@ void FCoreAthenaBotManager::Tick()
             // The match is over and the bots stand still (the winners' screen is up): their update stops once the
             // winners dance.
             bMatchEnded = true;
+            NextBrainLog = 0.0f;
+            LogBrains(Now);
+            FinishBrains(Now);
+            PlayNextBotMatch();
             VictoryEmotesUntil = Now + 10.0f;
             for (const auto& Bot : PlayerBots)
             {
@@ -1958,6 +2007,7 @@ void FCoreAthenaBotManager::Tick()
     BotsMsSum += BotsMs;
     BotsMsMax = FMath::Max(BotsMsMax, BotsMs);
     LogSummary(Now);
+    LogBrains(Now);
 #endif
 }
 
@@ -1968,14 +2018,38 @@ void FCoreAthenaBotManager::StartBotMatchIfAsked()
     // warmup (HandleMatchHasStarted, 3.0 0x9AFB60, runs StartWarmupPhase once the match state goes InProgress); and at
     // the warmup's end UpdateWarmupPhase (0x9CC140) restarts the session when GetNumPlayers is 0 ("All players
     // disconnected during warmup phase"), so the bus is started a second early.
-    if (!Configuration::Get().bBotMatch || !bEnabled)
+    // "parties_auto" is read again while nothing has begun, so that saving the file is enough (it was read when the server started,
+    // and a server started with "oui" went on alone, a player in it or not).
+    if (!bBotMatchStarted && !bBotMatchPlaylistSet && FPlatformTime::Seconds() >= NextAutoRead)
     {
+        NextAutoRead = FPlatformTime::Seconds() + 5.0;
+        static const bool bAskedOnCommandLine = std::wcsstr(GetCommandLineW(), L"-CoreBotMatch") != nullptr;
+        const bool bAuto = bAskedOnCommandLine || ReadBrainSettings().bAutoMatches;
+        if (bAuto != Configuration::Get().bBotMatch)
+        {
+            Configuration::SetBotMatch(bAuto);
+            UE_LOG(LogAthenaBots, Log, TEXT("Battle Royale bots: reglages.txt says parties_auto = %s"), bAuto ? L"oui" : L"non");
+        }
+    }
+    // The Playground is for playing: no match of bots alone there, whatever the file says.
+    if (!Configuration::Get().bBotMatch || !bEnabled || AFortGameModeAthena::IsPlayground())
+    {
+        return;
+    }
+    if (!bBotMatchStarted && !bBotMatchPlaylistSet && BotMatchesPlayed > 0 && BotMatchesPlayed >= ReadBrainSettings().Matches)
+    {
+        if (!bBotMatchesDone)
+        {
+            bBotMatchesDone = true;
+            UE_LOG(LogAthenaBots, Log, TEXT("Battle Royale bots: the %d matches between bots are played, no other is started"), BotMatchesPlayed);
+        }
         return;
     }
     AFortGameModeAthena* Athena = GetGameMode();
     AFortGameStateAthena* GameState = AthenaGameStateOf(Athena);
     UWorld* World = Athena ? Athena->GetWorld() : nullptr;
-    if (!GameState || !World)
+    // A player is there: a match of theirs.
+    if (!GameState || !World || (!bBotMatchStarted && !bBotMatchPlaylistSet && Athena->GetNumConnectedPlayers() > 0))
     {
         return;
     }
@@ -2843,6 +2917,7 @@ void FCoreAthenaBotManager::OnAircraftPhaseStarted(float Now)
 {
 #if WITH_SERVER_CODE
     bAircraftStarted = true;
+    StartBrains(Now);
     AFortGameModeAthena* Athena = GetGameMode();
     AFortGameStateAthena* GameState = AthenaGameStateOf(Athena);
     AFortAthenaAircraft* Aircraft = nullptr;
@@ -3140,6 +3215,10 @@ void FCoreAthenaBotManager::ReportNoise(ECoreAthenaBotNoise Noise, AFortPawn* No
         return;
     }
     const uint8_t Team = TeamOfPawn(NoiseMaker);
+    if (Noise != ECoreAthenaBotNoise::Default)
+    {
+        Danger.AddHeat(NoiseLocation.X, NoiseLocation.Y, 1.0f, Now);
+    }
     for (const auto& Bot : PlayerBots)
     {
         AFortPlayerPawnAthena* const Pawn = Bot->IsAlive() && Bot->GetTeam() != Team ? Bot->GetPawn() : nullptr;
@@ -3460,7 +3539,16 @@ void FCoreAthenaBotManager::AssignLandingSpots(float Now, const FAircraftFlight&
                 const FCoreAthenaBotLandingSpot& Spot = LandingSpots[Candidate.Spot];
                 const int32_t* TeamSquads = bSquadsInTeams ? TeamSquadsAtSpot.Find(TeamSpotKey(Bot->GetTeam(), Candidate.Spot)) : nullptr;
                 const float Taken = static_cast<float>(1 + (TeamSquads ? *TeamSquads : 0));
-                return static_cast<float>(FMath::Max(Spot.Room - Spot.Bots, 0)) / (Taken * Taken);
+                // Local change: the bigger spots draw more than their share (the room to the power 1.5), for fights on landing; a spot still
+                // takes no more bots than it has guns for.
+                const float Room = static_cast<float>(FMath::Max(Spot.Room - Spot.Bots, 0));
+                // And by the bot's own style: the bold go where the crowd is, the calm to small spots far from the bus with
+                // nobody there yet.
+                const float Style = Bot->GetDropStyle();
+                const float Calm = FMath::Max(-Style, 0.0f);
+                const float Crowded = 1.0f / (1.0f + Calm * 1.5f * static_cast<float>(Spot.Bots));
+                const float Far = 1.0f + Calm * 2.0f * FMath::Min(Candidate.LineDistance / 50000.0f, 1.0f);
+                return (Room > 0.0f ? FMath::Pow(Room, FMath::Max(1.5f + Style, 0.4f)) : 0.0f) * Crowded * Far / (Taken * Taken);
             };
             float Total = 0.0f;
             for (const FCandidate& Candidate : Candidates)
@@ -3541,7 +3629,218 @@ void FCoreAthenaBotManager::GatherContainers()
         Chests += bChest ? 1 : 0;
     }
     UE_LOG(LogAthenaBots, Log, TEXT("Battle Royale bots: %d chests and %d ammo boxes to search"), Chests, Containers.Num() - Chests);
+    // The doors, to go into the houses by.
+    Doors.Empty();
+    if (ABuildingWall::HasDoor())
+    {
+        const double Started = FPlatformTime::Seconds();
+        for (AActor* Actor : UGameplayStatics::GetAllActorsOfClass(GetGameMode(), ABuildingWall::StaticClass()))
+        {
+            ABuildingWall* const Wall = Cast<ABuildingWall>(Actor);
+            if (Wall && !Wall->bDestroyed && !Wall->bPlayerPlaced && Wall->IsDoor())
+            {
+                Doors.Add({ TWeakObjectPtr<ABuildingWall>(Wall), LocationOf(Actor) });
+            }
+        }
+        UE_LOG(LogAthenaBots, Log, TEXT("Battle Royale bots: %d doors on the island (%.0f ms)"), Doors.Num(), (FPlatformTime::Seconds() - Started) * 1000.0);
+    }
 #endif
+}
+
+void FCoreAthenaBotManager::StartBrains(float Now)
+{
+#if WITH_SERVER_CODE
+    const FString Directory = BrainDirectory();
+    const BotBrain::FSettings Read = ReadBrainSettings();
+    BrainGroups = Read.Groups;
+    Danger.Reset();
+    // One a match: none is written over.
+    SYSTEMTIME Clock = {};
+    GetLocalTime(&Clock);
+    MatchStamp = FString::Printf(TEXT("%04d-%02d-%02d_%02dh%02dm%02d_%u"), static_cast<int32_t>(Clock.wYear), static_cast<int32_t>(Clock.wMonth), static_cast<int32_t>(Clock.wDay),
+        static_cast<int32_t>(Clock.wHour), static_cast<int32_t>(Clock.wMinute), static_cast<int32_t>(Clock.wSecond), static_cast<uint32_t>(GetCurrentProcessId()));
+    const FString Path = Directory + L"bots_decisions_" + MatchStamp + L".csv";
+    Journal.Close();
+    Journal.Open(*Path);
+    // Dealt out like cards: as many in each group, and which bot is in which changes with each match.
+    std::vector<int32_t> Order(static_cast<size_t>(PlayerBots.Num()));
+    BotBrain::FRng Rng;
+    Rng.Seed(static_cast<uint32_t>(GetTickCount64()));
+    for (size_t Index = 0; Index < Order.size(); ++Index)
+    {
+        Order[Index] = static_cast<int32_t>(Index);
+        std::swap(Order[Index], Order[static_cast<size_t>(Rng.Unit() * static_cast<float>(Index + 1)) % (Index + 1)]);
+    }
+    const int32_t First = static_cast<int32_t>(Rng.Unit() * static_cast<float>(BrainGroups.size()));
+    for (size_t Index = 0; Index < Order.size(); ++Index)
+    {
+        const int32_t Group = static_cast<int32_t>((Index + static_cast<size_t>(First)) % BrainGroups.size());
+        PlayerBots[Order[Index]]->SetBrain(Group, BrainGroups[static_cast<size_t>(Group)], static_cast<uint32_t>(Order[Index] * 7919 + static_cast<int32_t>(Now * 10.0f) + 17));
+        ++Journal.Figures[Group].Bots;
+    }
+    NextBrainLog = Now + 60.0f;
+    NextBrainSample = Now + 10.0f;
+    FString Text;
+    for (size_t Group = 0; Group < BrainGroups.size(); ++Group)
+    {
+        Text += FString::Printf(TEXT("%s%s %d%s"), Group ? L", " : L"", *WideOf(BrainGroups[Group].Name), Journal.Figures[Group].Bots, BrainGroups[Group].bOldBrain ? L" (old list)" : L"");
+    }
+    UE_LOG(LogAthenaBots, Log, TEXT("Battle Royale bots: groups: %s (%sreglages.txt%s%s); decisions written to %s%s; danger map %.1f MB, %.1f KB a bot"), *Text, *Directory, Read.Unknown.empty() ? L"" : L", not understood:",
+        *WideOf(Read.Unknown), *Path, Journal.IsOpen() ? L"" : L" (it can't be)", static_cast<double>(Danger.Bytes()) / (1024.0 * 1024.0), static_cast<double>(sizeof(FCoreAthenaBotController)) / 1024.0);
+#endif
+}
+
+void FCoreAthenaBotManager::FinishBrains(float Now)
+{
+#if WITH_SERVER_CODE
+    if (!Journal.IsOpen() || BrainGroups.empty())
+    {
+        return;
+    }
+    // In the Playground they come back again and again: their places say nothing about the groups.
+    if (AFortGameModeAthena::IsPlayground())
+    {
+        Journal.Close();
+        return;
+    }
+    // Those still in share the places left.
+    int32_t Left = 0;
+    for (const auto& Bot : PlayerBots)
+    {
+        Left += Bot->IsInMatch() ? 1 : 0;
+    }
+    for (const auto& Bot : PlayerBots)
+    {
+        BotBrain::FJournal::FFigures& Figure = Journal.Figures[Bot->GetBrainGroup()];
+        Figure.Damage += Bot->GetDamageDealt();
+        Figure.Containers += Bot->GetContainersSearched();
+        if (Bot->IsInMatch())
+        {
+            ++Figure.Out;
+            Figure.PlaceSum += 0.5f * static_cast<float>(Left + 1);
+        }
+    }
+    // One line a group, all the matches in one file: the one to send.
+    AFortGameModeAthena* const Athena = GetGameMode();
+    const int32_t Players = Athena ? Athena->GetNumConnectedPlayers() : 0;
+    const FString Path = BrainDirectory() + L"bots_resultats.csv";
+    std::FILE* File = nullptr;
+    // Another server may be writing its own at this moment.
+    for (int32_t Try = 0; Try < 20 && !File; ++Try)
+    {
+        if (_wfopen_s(&File, *Path, L"ab") != 0)
+        {
+            File = nullptr;
+            Sleep(50);
+        }
+    }
+    if (!File)
+    {
+        UE_LOG(LogAthenaBots, Warning, TEXT("Battle Royale bots: can't write %s (open in another program?)"), *Path);
+        return;
+    }
+    std::fseek(File, 0, SEEK_END);
+    if (std::ftell(File) == 0)
+    {
+        std::fputs("partie;version;joueurs;duree;restants;groupe;bots;place_moyenne;eliminations;degats;materiaux;bouclier;armes;decisions;annulees;blocages;casses;portes;contournements;coffres\n", File);
+    }
+    const std::wstring Stamp = *MatchStamp;
+    const std::string Plain(Stamp.begin(), Stamp.end());
+    for (size_t Group = 0; Group < BrainGroups.size(); ++Group)
+    {
+        const BotBrain::FJournal::FFigures& Figure = Journal.Figures[Group];
+        const double Samples = Figure.Samples > 0 ? static_cast<double>(Figure.Samples) : 1.0;
+        std::fprintf(File, "%s;21;%d;%.0f;%d;%s;%d;%.2f;%d;%.0f;%.1f;%.1f;%.2f;%d;%d;%d;%d;%d;%d;%d\n", Plain.c_str(), Players, Now, Left, BrainGroups[Group].Name.c_str(), Figure.Bots, Figure.Out > 0 ? Figure.PlaceSum / static_cast<float>(Figure.Out) : 0.0f,
+            Figure.Kills, Figure.Damage, Figure.Materials / Samples, Figure.Shield / Samples, Figure.Guns / Samples, Figure.Decisions, Figure.Flips, Figure.Stalls,
+            Figure.Breaks, Figure.Doors, Figure.Rounds, Figure.Containers);
+    }
+    std::fclose(File);
+    Journal.Close();
+    UE_LOG(LogAthenaBots, Log, TEXT("Battle Royale bots: the match's results are in %s"), *Path);
+#endif
+}
+
+void FCoreAthenaBotManager::PlayNextBotMatch()
+{
+#if WITH_SERVER_CODE
+    if (!bBotMatchStarted)
+    {
+        return;
+    }
+    ++BotMatchesPlayed;
+    const int32_t Wanted = ReadBrainSettings().Matches;
+    UE_LOG(LogAthenaBots, Log, TEXT("Battle Royale bots: match %d of %d between bots is over"), BotMatchesPlayed, Wanted);
+    AFortGameModeAthena* const Athena = GetGameMode();
+    UWorld* const World = Athena ? Athena->GetWorld() : nullptr;
+    if (!World)
+    {
+        return;
+    }
+    // The game loads its map again by itself some time after a match. If it hasn't three minutes later (nobody was there to be
+    // sent away), it is asked to, as AGameMode::RestartGame does.
+    static FTimerHandle RestartHandle;
+    const FWeakObjectPtr WeakMode(reinterpret_cast<UObject*>(Athena));
+    World->GetTimerManager().SetTimer(RestartHandle, FTimerDelegate::CreateLambda([WeakMode]()
+    {
+        UObject* const Mode = WeakMode.Get();
+        UFunction* const Restart = Mode ? FindObject<UFunction>(nullptr, L"/Script/Engine.GameMode:RestartGame") : nullptr;
+        UE_LOG(LogAthenaBots, Log, TEXT("Battle Royale bots: the map wasn't loaded again after the match, %s"), Restart ? L"so it is asked to" : L"and RestartGame isn't found: start the server again");
+        if (Restart)
+        {
+            Mode->ProcessEvent(Restart, nullptr);
+        }
+    }), 180.0f, false);
+#endif
+}
+
+void FCoreAthenaBotManager::LogBrains(float Now)
+{
+#if WITH_SERVER_CODE
+    if (!bAircraftStarted)
+    {
+        return;
+    }
+    if (Now >= NextBrainSample)
+    {
+        NextBrainSample = Now + 10.0f;
+        for (const auto& Bot : PlayerBots)
+        {
+            Bot->AddToFigures();
+        }
+    }
+    if (Now < NextBrainLog)
+    {
+        return;
+    }
+    NextBrainLog = Now + 60.0f;
+    Journal.Flush();
+    PROCESS_MEMORY_COUNTERS Memory = {};
+    Memory.cb = sizeof(Memory);
+    const double Used = K32GetProcessMemoryInfo(GetCurrentProcess(), &Memory, sizeof(Memory)) ? static_cast<double>(Memory.WorkingSetSize) / (1024.0 * 1024.0) : 0.0;
+    for (size_t Group = 0; Group < BrainGroups.size(); ++Group)
+    {
+        const BotBrain::FJournal::FFigures& Figure = Journal.Figures[Group];
+        if (Figure.Decisions > 0)
+        {
+            UE_LOG(LogAthenaBots, Log, TEXT("Battle Royale bots: group %s: %d decisions, %.1f s each, %.1f%% undone within 2 s; %d eliminations, %d out at place %.1f on average"), *WideOf(BrainGroups[Group].Name),
+                Figure.Decisions, Figure.Seconds / static_cast<float>(Figure.Decisions), 100.0f * static_cast<float>(Figure.Flips) / static_cast<float>(Figure.Decisions), Figure.Kills, Figure.Out,
+                Figure.Out > 0 ? Figure.PlaceSum / static_cast<float>(Figure.Out) : 0.0f);
+        }
+    }
+    UE_LOG(LogAthenaBots, Log, TEXT("Battle Royale bots: the server uses %.0f MB of memory"), Used);
+#endif
+}
+
+void FCoreAthenaBotManager::ReportQuietNoise(AFortPawn* Source, const FVector& Where, float Range, float Now)
+{
+    for (const auto& Bot : PlayerBots)
+    {
+        AFortPlayerPawnAthena* const Pawn = Bot->GetState() == ECoreAthenaBotState::Landed ? Bot->GetPawn() : nullptr;
+        if (Pawn && reinterpret_cast<AFortPawn*>(Pawn) != Source && Bot->GetTeam() != TeamOfPawn(Source) && (LocationOf(reinterpret_cast<const AActor*>(Pawn)) - Where).Size() < Range)
+        {
+            Bot->HearNoise(Where, Source, Now);
+        }
+    }
 }
 
 void FCoreAthenaBotManager::OnContainerSearched(ABuildingContainer* Container)
@@ -4701,6 +5000,30 @@ void FCoreAthenaBotManager::WatchPlayer(AFortPawn* Pawn, float Now)
         // The rows' WeaponFiringLoudnessIgnoreTime, the same at every skill.
         Watch->NextNoiseTime = Now + 0.4f;
         ReportFiringNoise(Pawn, static_cast<UFortWeaponItemDefinition*>(Weapon->WeaponData), Now);
+        // Local change: whoever the shot goes past notices, however far off it came from.
+        if (AController* const Shooter = static_cast<APawn*>(reinterpret_cast<APawn*>(Pawn))->Controller)
+        {
+            const FVector Eye = LocationOf(Pawn) + FVector(0.0f, 0.0f, 60.0f);
+            const FVector Way = static_cast<FRotator>(Shooter->ControlRotation).Vector();
+            const float Flat = FMath::Sqrt(Way.X * Way.X + Way.Y * Way.Y);
+            for (const auto& Bot : PlayerBots)
+            {
+                AFortPlayerPawnAthena* const Other = Flat > 0.1f && Bot->GetState() == ECoreAthenaBotState::Landed && Bot->GetTeam() != TeamOfPawn(Pawn) ? Bot->GetPawn() : nullptr;
+                if (!Other)
+                {
+                    continue;
+                }
+                const FVector To = LocationOf(reinterpret_cast<const AActor*>(Other)) - Eye;
+                const float Along = (To.X * Way.X + To.Y * Way.Y) / Flat;
+                // Off to a side, and over or under it: more of that is the drop of a sniper's bullet, aimed above.
+                const float Aside = FMath::Abs(To.X * Way.Y - To.Y * Way.X) / Flat;
+                const float Over = FMath::Abs(To.Z - Along * Way.Z / Flat);
+                if (Along > 1000.0f && Along < 35000.0f && Aside < 200.0f + 0.012f * Along && Over < 300.0f + 0.05f * Along)
+                {
+                    Bot->NearMiss(Pawn, Now);
+                }
+            }
+        }
     }
     Watch->Weapon = Weapon;
     Watch->Rounds = Rounds;

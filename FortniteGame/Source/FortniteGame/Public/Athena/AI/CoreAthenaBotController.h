@@ -8,6 +8,7 @@
 #include "Misc/Guid.h"
 #include "UObject/NameTypes.h"
 #include "UObject/WeakObjectPtr.h"
+#include "Athena/AI/CoreAthenaBotBrain.h"
 
 #include <cstdint>
 
@@ -21,6 +22,7 @@ class ABuildingContainer;
 class AAthenaCapturePoint;
 class AFortAthenaSupplyDrop;
 class ABuildingSMActor;
+class ABuildingWall;
 class AFortAthenaAircraft;
 class AFortGameModeAthena;
 class AFortInventory;
@@ -371,6 +373,10 @@ struct FCoreAthenaBotBuildingQueue
     // A bridge (BridgeGap): how far along its floors, from the origin cell's back edge, the bot is over the gap; 0 for
     // any other build.
     float BridgeLength = 0.0f;
+    // Local change: the ramps start this many cells ahead of the bot, so the first goes up in front of it, not through it; with
+    // bClimbNow it runs up them while the next ones go up.
+    int32_t ClimbOffset = 0;
+    bool bClimbNow = false;
 };
 
 // 8.30's EAlertLevel (the controller's CurrentAlertLevel, OnPerceptionSensed's state machine).
@@ -689,6 +695,18 @@ public:
     // Phoebe's per-bot jump angle (degrees): the bot leaves the bus once its spot lies this far round from the flight's
     // direction.
     float GetRandomJumpOffAngle() const;
+    // Local change (v10): from -1 (a quiet corner) to 1 (where everyone lands).
+    float GetDropStyle() const { return DropStyle; }
+    // A door, a chest or steps near it, that it can't see.
+    void HearNoise(const FVector& Where, AFortPawn* Source, float Now);
+    // Local change (v11): a shot went past it.
+    void NearMiss(AFortPawn* Shooter, float Now);
+    void SetBrain(int32_t Group, const BotBrain::FTuning& InTuning, uint32_t Seed);
+    void AddToFigures();
+    int32_t GetBrainGroup() const { return BrainGroup; }
+    float GetDamageDealt() const { return DamageDealt; }
+    int32_t GetContainersSearched() const { return ContainersSearched; }
+    bool HasNewBrain() const { return bNewBrain; }
     bool HasLandingSpot() const { return bHasLandingSpot; }
     // A bot on a player's team: its player teammate left the bus (a pawn at Where): the bot jumps after them and, while it
     // falls, heads for Spot, its own building near them (FCoreAthenaBotManager::SquadDropSpot; bLanded: they are on the
@@ -867,6 +885,7 @@ private:
         float NextRadius = 0.0f;
         float TimeToStartShrink = 0.0f;
         float TimeToFinishShrink = 0.0f;
+        float EarlyTime = 0.0f;
     };
     // 21.40 AFortAthenaAIBotController's: whether the bot can go to Destination and from there still reach the next safe
     // zone before the storm has closed in, the storm not over Destination when it gets there.
@@ -1103,7 +1122,14 @@ private:
     bool BreakUpThroughCeiling(float Now, const FVector& Location);
     // A bot up on a building (a roof, an upper floor) with where it is going well below it and no way down: the piece it
     // stands on, broken with the pickaxe (Harvest), as a player gets down into a house (CoreV2 #275).
-    bool BreakDownFromRoof(float Now, const FVector& Below);
+    // MinAbove: how far above it the bot stands at least.
+    bool BreakDownFromRoof(float Now, const FVector& Below, float MinAbove = 250.0f);
+    // Local change (v9). Up on a roof with what it wants under it: over to right above it, and through the roof.
+    bool EnterFromRoof(float Now, const FVector& Below);
+    // The chest it is after comes before odds and ends on the floor, but for a gun or healing right by its way.
+    bool ChestFirst(float Now);
+    // Something solid other than a chest between the bot and what it reaches for.
+    bool IsOutOfReach(const FVector& Point) const;
     // Chapter 2's bot building (21.40), for builds before 8.30. Nothing is built on the warmup island, by a bot that is
     // down or not on its feet, or on 1.1-1.8 (their own building RPC bodies leave the initialize indices unresolved).
     // UFortAthenaAIBotEvaluator_DefensiveBuilding: with a threat it has line of sight on, more than a cell away, one of the
@@ -1116,6 +1142,129 @@ private:
     // Behind the cover it just built, the enemy out of sight: it reloads, goes up its ramp to look over the wall, or, when
     // low, is let go to heal. False when there is no cover to hold.
     bool HoldCover(float Now);
+    // Human behaviour (local change). An enemy gone behind a build or out of sight: hold the angle a moment, go round, or push
+    // in, instead of walking at the spot with the sights up. False leaves RangeAttack to shoot at the build.
+    bool FightHiddenTarget(float Now, AFortPawn* Target, bool bBoxedIn);
+    // Losing a fight, it runs behind something solid, to heal there.
+    bool BreakContact(float Now, AFortPawn* Target);
+    // bAdvance looks to the sides and forward first (from cover to cover), else away from the enemy.
+    bool FindCoverFrom(const FVector& ThreatLocation, FVector& OutSpot, bool bAdvance = false) const;
+    // Fighting from cover: hide (reload, heal), step out to shoot, back again; now and then on to the next one. SeekCover finds
+    // or builds it, UseCover runs it (true while it decides the frame; false with bHoldPeek to shoot from where it stands).
+    bool SeekCover(float Now, AFortPawn* Target, const FVector& TargetLocation);
+    bool UseCover(float Now, AFortPawn* Target);
+    void BeginCover(float Now, const FVector& Spot, bool bRamp, float HideFor);
+    void EndCover(float Now);
+    bool FindPeekSpot(const FVector& ThreatLocation, FVector& OutSpot) const;
+    bool HoldsSniper() const;
+    static bool IsSniperInHand(AFortPawn* Pawn);
+    // Something it carries would give it a fair amount of health or shield now.
+    bool HasUsefulHeal() const;
+    // Something solid right in front of the spot, towards the threat: a cover of its own, not the enemy's wall far away.
+    // bWhole: its shoulders too, and not beside a house's window.
+    bool IsCoveredAt(const FVector& Spot, const FVector& Threat, bool bWhole = true) const;
+    bool TakeCoverHidden(float Now, AFortPawn* Target);
+    bool TakeCoverToHeal(float Now);
+    // How many ramps get it level with the threat or over it; 0 when there is no room or material for that many.
+    int32_t RampLevelsFor(const FVector& Threat) const;
+    static void AddRamps(TArray<FCoreAthenaBotBuildDescriptor>& Descriptors, int32_t Levels);
+    bool KeepRamps(int32_t Levels, bool bClimbNow);
+    // Walls along the ramps, on the side it can be shot from (local change, v8): the top one first, never the same everywhere.
+    void AddSideWalls(TArray<FCoreAthenaBotBuildDescriptor>& Descriptors, const FVector& Threat) const;
+    // Healing is for far from the fight or between walls (local change, v8): else it boxes itself in first, or, seldom and by
+    // mistake, heals all the same.
+    bool IsEnclosed() const;
+    bool IsSafeToHeal(float Now);
+    bool BoxToHeal(float Now);
+    // In a box of its own (four walls): broken walls go up again, it heals, opens a wall for a few shots as a player edits
+    // one, closes it, and leaves through a wall it opens.
+    void StartBox(float Now);
+    bool TickBox(float Now);
+    bool OpenOwnWall(const FVector& Way);
+    bool IsOwnPiece(const ABuildingSMActor* Building) const;
+    bool IsUnderOwnRamp() const;
+    // Local change: seeing takes a moment, longer far off, at the edge of its view, and for one who crouches or stands still.
+    bool Notices(AFortPawn* Other, float Distance, float Now);
+    float OffAxisTo(const FVector& Point) const;
+    static float HeardRangeOf(AFortPawn* Other);
+    // Local change (v6). A single build between it and the enemy: it breaks it, with an automatic gun from afar or the pickaxe
+    // close up, and goes through the hole with the gun for the range. True while it decides the frame.
+    bool BreakWall(float Now, AFortPawn* Target);
+    void StopBreach(float Now, bool bOpen);
+    ABuildingSMActor* WallBetween(AFortPawn* Target, FVector& OutPoint) const;
+    int32_t BreachGunIndex() const;
+    // Where it takes the enemy to be: right where it is while it has a good idea, else its guess.
+    FVector KnownLocationOf(AFortPawn* Target) const;
+    // Big hits it landed make it press on; big hits it took make it back off (BreakContact).
+    void WatchDamage(float Now, AFortPawn* Target);
+    // Shot while it runs: walls at its side without stopping.
+    bool StartRunBuild(float Now, AFortPawn* Threat);
+    void TickRunBuild(float Now);
+    // The last circles: in earlier, and up on the high ground there.
+    float EarlyZoneTime(float Now) const;
+    bool HoldHeight(float Now);
+    // Local change (v10). Just landed without a gun, and an enemy without one: who gets to which gun first decides whether it
+    // races for it, swings its pickaxe or leaves for another.
+    bool LandingDuel(float Now, const wchar_t*& OutIntent);
+    bool IsArmedEnemy(AFortPawn* Other) const;
+    // What the guns it would carry are worth together: one for close up, one for farther off, then a third.
+    float LoadoutValue(const FCoreAthenaBotWeapon* const* Guns, int32_t Count) const;
+    // The gun fills what its loadout lacks (close up or farther off).
+    bool FillsLoadout(UFortItemDefinition* Definition) const;
+    // Steps, doors and chests it hears: quietly over to look, or waiting for them beside the door.
+    void ListenForSteps(float Now);
+    bool ReactToNoise(float Now, const wchar_t*& OutIntent);
+    bool FindAmbush(const FVector& Noise);
+    void Sneak(float Now);
+    // Shot at from afar and missed: off, jumping, with walls behind it, until something hides it.
+    bool DodgeShot(float Now);
+    // Local change (v13): the brain (CoreAthenaBotBrain.h). Out of a fight it does what is worth most now, not what comes first
+    // in a list; it reasons on where an enemy may be; and it goes round open ground and others' fights.
+    void ThinkAndAct(float Now, const wchar_t*& OutIntent);
+    void GatherSituation(float Now, BotBrain::FSituation& Out);
+    bool DoAction(BotBrain::EAction Action, float Now, const wchar_t*& OutIntent);
+    void UpdateBelief(float Now, AFortPawn* Target);
+    FVector SaferWay(const FVector& Destination, float Now);
+    void LookAtDangerCells(float Now);
+    void NoteDecision(float Now, const wchar_t* Intent);
+    void NoteEvent(const char* What, int32_t Number);
+    // Fights by plans (local change): what it means to do for the next seconds, chosen from what it knows and kept until it is
+    // done, fails or something happens. The gestures (cover, ramps, the wall, the way round) are the ones it had.
+    bool UsesPlans() const;
+    float PlannedRampOdds(bool bOn, bool bAbove) const;
+    void UpdatePlan(float Now, AFortPawn* Target);
+    void StartPlan(BotBrain::EPlan Plan, float Now, AFortPawn* Target, const FVector& There);
+    void EndPlan(float Now, const wchar_t* Why, bool bCould);
+    // Local change (v12). Through an open door by the middle of its opening, round the leaf; and over what is low enough to
+    // jump instead of the long way round.
+    bool StartDoorPass(ABuildingWall* Door, const FVector& Goal, float Now);
+    bool TickDoorPass(float Now);
+    // By the door into a house or out of it (the point to go to on the way to Goal), and round the furniture.
+    FVector ThroughDoor(const FVector& Goal, float Now, bool bInterior = false);
+    void CheckRoof(float Now);
+    float SameHouse(const FVector& Thing, const FVector& Location) const;
+    bool IsUnderRoof(const FVector& Point) const;
+    bool StartRoute(const FVector& Direction, const FVector& Next, const FVector& Destination, float Now, bool bStuck);
+    bool TickRoute(float Now);
+    bool TryVault(const FVector& Destination, float Now);
+    // Out of a fight it doesn't turn round for a goal it changed a moment ago.
+    FVector SteadyGoalFor(const FVector& Wanted, float AcceptanceRadius, float Now);
+    bool IsCalm(float Now) const;
+    // Its last shield item: not to be swapped for bandages.
+    bool IsOnlyShield(UFortItemDefinition* Definition) const;
+    // Local change (v7). A chest up under the roof with no stairs to it: a hole in the ceiling beside it, and a ramp through it.
+    bool ReachAttic(float Now, const FVector& Chest);
+    // Good enough guns, shield and materials to go looking for fights rather than for more loot.
+    bool IsWellGeared() const;
+    // Trees, pallets and bushes within 30 m, before other props; never a house's walls.
+    ABuildingSMActor* FindHarvestTarget(float Now, FVector& OutPoint);
+    float SkillShare() const { return FMath::Clamp(AIBotSkills.SkillLevel / 3000.0f, 0.0f, 1.0f); }
+    // How far the grid's level is under its feet: a wall stands that much lower over the ground.
+    float SunkInGrid() const;
+    // Closing in on an enemy in sight goes in turns: a run, then a stop to shoot.
+    bool IsRunInPhase(float Now);
+    // With nothing going on: a stop to look about, a glance aside, a jump. True while it stands.
+    bool Hesitate(float Now);
     // An enemy a level above it, or behind a build: two ramps towards it with a wall under and in front of them (Core's), and
     // the way up them.
     bool OffensiveBuilding(float Now, AFortPawn* Target);
@@ -1776,6 +1925,249 @@ private:
     TWeakObjectPtr<AFortPawn> TrackedTarget;
     float LastTrackTime = 0.0f;
     FVector AimError;
+    // Human aim (local change): a hand's wander around the point it aims at, sideways (X) and up or down (Y), from -1 to 1,
+    // easing towards a target drawn again every few tenths of a second.
+    float AimWanderX = 0.0f;
+    float AimWanderY = 0.0f;
+    float AimWanderTargetX = 0.0f;
+    float AimWanderTargetY = 0.0f;
+    float NextAimWanderTime = 0.0f;
+    // The bot's character (local change), each from -1 to 1 and mostly near 0, on top of the skill level.
+    float Aggression = 0.0f;
+    float BuildingTaste = 0.0f;
+    enum class EHiddenTactic : uint8_t { None, Hold, Flank, Push, Breach };
+    EHiddenTactic HiddenTactic = EHiddenTactic::None;
+    float HiddenTacticEndTime = 0.0f;
+    FVector FlankSpot;
+    FVector RetreatSpot;
+    float RetreatEndTime = 0.0f;
+    float NextRetreatCheck = 0.0f;
+    bool bRunInPhase = false;
+    float RunInPhaseEndTime = 0.0f;
+    float StrafeStrength = 1.0f;
+    bool bHeldCover = false;
+    float PauseEndTime = 0.0f;
+    float NextIdleMoment = 0.0f;
+    float NextPauseLook = 0.0f;
+    float LastFightPauseTime = -100.0f;
+    bool bUsingCover = false;
+    bool bCoverRamp = false;
+    bool bPeeking = false;
+    bool bHoldPeek = false;
+    FVector CoverSpot;
+    FVector PeekSpot;
+    float CoverHideFor = 0.0f;
+    float CoverPhaseEndTime = 0.0f;
+    float CoverFightEndTime = 0.0f;
+    float CoverArriveBy = 0.0f;
+    float NextCoverCheck = 0.0f;
+    float NextCoverSearch = 0.0f;
+    float PeekStartTime = 0.0f;
+    int32_t PeekShots = 0;
+    int32_t CoverPeeks = 0;
+    int32_t CoverRebuilds = 0;
+    bool bCoverUp = false;
+    int32_t BlindPeeks = 0;
+    bool bBlindBuild = false;
+    float NextHiddenCover = 0.0f;
+    float LostSightRolledFor = -1.0f;
+    float NextHealCover = 0.0f;
+    float HealCoverUntil = 0.0f;
+    FVector HealCoverSpot;
+    float ClimbLead = 0.0f;
+    TArray<TWeakObjectPtr<ABuildingSMActor>> OwnPieces;
+    bool bBoxed = false;
+    bool bBoxLeaving = false;
+    float BoxMinX = 0.0f;
+    float BoxMinY = 0.0f;
+    float BoxHideUntil = 0.0f;
+    float BoxPeekStart = 0.0f;
+    float BoxPeekUntil = 0.0f;
+    float BoxOpenAt = 0.0f;
+    float NextBoxCheck = 0.0f;
+    FVector BoxOpenWay;
+    int32_t BoxPeeks = 0;
+    int32_t BoxRebuilds = 0;
+    enum class EBreach : uint8_t { None, Gun, Pickaxe };
+    EBreach Breach = EBreach::None;
+    TWeakObjectPtr<ABuildingSMActor> BreachWall;
+    FVector BreachPoint;
+    float BreachStartTime = 0.0f;
+    float BreachEndTime = 0.0f;
+    float BreachOpenTime = 0.0f;
+    float NextBreachRoll = 0.0f;
+    float NextBreachLook = 0.0f;
+    int32_t BreachRetries = 0;
+    int32_t BreachBurst = 0;
+    // The pickaxe is in its hands for a fight: ManageWeapon leaves them alone until then.
+    float HandsBusyUntil = 0.0f;
+    // Its aim is on the hole already: no new reaction to the enemy it expects there.
+    float PreAimedUntil = 0.0f;
+    float ComboSwitchTime = 0.0f;
+    TWeakObjectPtr<AFortPawn> WatchedTarget;
+    float WatchedHealth = -1.0f;
+    float SeenDamage = 0.0f;
+    float SeenDamageTime = -100.0f;
+    float PressureEndTime = 0.0f;
+    float NextPressureTime = 0.0f;
+    float RecentHurt = 0.0f;
+    float RecentHurtTime = -100.0f;
+    float BigHurtTime = -100.0f;
+    float PanicUntil = 0.0f;
+    float NextMistakeTime = 0.0f;
+    TWeakObjectPtr<AFortPawn> RunBuildThreat;
+    int32_t RunBuildPieces = 0;
+    float RunBuildUntil = 0.0f;
+    float NextRunBuild = 0.0f;
+    bool bBuildOnTheMove = false;
+    float LastRampTime = -100.0f;
+    bool bNewBrain = true;
+    // Its group of the settings file, and what the group changes.
+    int32_t BrainGroup = 0;
+    BotBrain::FTuning Tuning;
+    BotBrain::FPlanner Planner;
+    TWeakObjectPtr<AFortPawn> PlanTarget;
+    float LastPlanTime = 0.0f;
+    // Above 0: it changes its plan then.
+    float PlanDue = 0.0f;
+    const wchar_t* PlanWhy = L"";
+    bool bPlanCould = true;
+    float PlanLastOwn = 0.0f;
+    float PlanGiven = 0.0f;
+    float PlanTaken = 0.0f;
+    float FightGiven = 0.0f;
+    BotBrain::FRng BrainRng;
+    BotBrain::FChooser Chooser;
+    BotBrain::EAction ActionOrder[static_cast<int32_t>(BotBrain::EAction::Count)] = {};
+    float ActionScores[static_cast<int32_t>(BotBrain::EAction::Count)] = {};
+    float NextThinkTime = 0.0f;
+    // What it is going for (an EAction, or Count for a supply drop), and since when at this spot.
+    int32_t StallKey = -1;
+    FVector StallAnchor;
+    float StallSince = 0.0f;
+    float StallLast = -100.0f;
+    BotBrain::FBelief Belief;
+    float LastBeliefTime = 0.0f;
+    FVector LastSeenVelocity;
+    FVector SaferFor;
+    FVector SaferPoint;
+    bool bSaferPoint = false;
+    float SaferUntil = 0.0f;
+    // The journal: what it is doing, since when, and what before.
+    const wchar_t* JournalIntent = nullptr;
+    const wchar_t* JournalBefore = nullptr;
+    float JournalSince = 0.0f;
+    char JournalWhy[96] = {};
+    TWeakObjectPtr<ABuildingWall> PassDoor;
+    FVector PassPoints[3];
+    int32_t PassCount = 0;
+    int32_t PassIndex = 0;
+    float PassUntil = 0.0f;
+    float PassHeldSince = -1.0f;
+    float LastPassTick = -100.0f;
+    TWeakObjectPtr<ABuildingWall> LastPassDoor;
+    float NextDoorPass = 0.0f;
+    // 0 none, 1 on the way to the door, 2 through it.
+    int32_t DoorStage = 0;
+    TWeakObjectPtr<ABuildingWall> DoorWall;
+    FVector DoorFor;
+    FVector DoorNear;
+    FVector DoorFar;
+    float DoorUntil = 0.0f;
+    float DoorBest = 0.0f;
+    float LastDoorPassed = -100.0f;
+    float NextDoorRoute = 0.0f;
+    int32_t DoorRoutesFailed = 0;
+    float LastRouteSearched = -1.0f;
+    float PlanDistance = 0.0f;
+    bool bPlanSeen = false;
+    float NextDoorLook = 0.0f;
+    float NextOtherWay = 0.0f;
+    TArray<FVector> RoutePoints;
+    int32_t RouteIndex = 0;
+    FVector RouteFor;
+    float RouteUntil = 0.0f;
+    float RouteHeldSince = -1.0f;
+    float LastRouteTick = 0.0f;
+    float NextRouteProbe = 0.0f;
+    float NextRouteSearch = 0.0f;
+    float NextRoofCheck = 0.0f;
+    bool bUnderRoof = false;
+    float AtticWoodUntil = 0.0f;
+    TWeakObjectPtr<ABuildingContainer> AtticWoodFor;
+    FVector DoorGivenUpFor;
+    float DoorGivenUpUntil = 0.0f;
+    int32_t RoutesHere = 0;
+    float LastRouteTime = -100.0f;
+    FVector LastRoutePlace;
+    FVector VaultWay;
+    float VaultUntil = 0.0f;
+    bool bVaultJumped = false;
+    float NextVaultCheck = 0.0f;
+    FVector LastVaultPlace;
+    float LastVaultTime = -100.0f;
+    TWeakObjectPtr<AFortPawn> MissShooter;
+    float MissReactAt = 0.0f;
+    float DodgeStart = 0.0f;
+    float DodgeEnd = 0.0f;
+    FVector DodgeSpot;
+    float NextDodgeJump = 0.0f;
+    float NextDodgeTurn = 0.0f;
+    float DodgeSide = 1.0f;
+    float NextDodgeLook = 0.0f;
+    float DodgeHiddenSince = -1.0f;
+    float YawRate = 0.0f;
+    float LookHeight = 0.0f;
+    FVector SteadyGoal;
+    float SteadySince = 0.0f;
+    float LastSteadyTime = -100.0f;
+    FVector LastSteerDirection;
+    float LastSteerTime = -100.0f;
+    float DropStyle = 0.0f;
+    enum class EDuel : uint8_t { None, Race, Fight, Flee };
+    EDuel Duel = EDuel::None;
+    TWeakObjectPtr<AFortPickup> DuelGun;
+    float NextDuelThought = 0.0f;
+    float DuelFightUntil = 0.0f;
+    float DuelFleeUntil = 0.0f;
+    FVector DuelFleeSpot;
+    enum class ENoise : uint8_t { None, Stalk, Ambush };
+    ENoise NoiseMode = ENoise::None;
+    FVector NoiseLocation;
+    TWeakObjectPtr<AFortPawn> NoiseSource;
+    float LastNoiseTime = -100.0f;
+    float NoiseReactAt = 0.0f;
+    float NextNoiseReact = 0.0f;
+    float NextListenTime = 0.0f;
+    float NoiseModeEnd = 0.0f;
+    float NoiseModeStart = 0.0f;
+    FVector AmbushSpot;
+    FVector AmbushLook;
+    bool bContainerIsChest = false;
+    float LootWeight = 1.0f;
+    FVector RoofGoal;
+    float RoofUntil = 0.0f;
+    float RoofHeldSince = -1.0f;
+    float NextHealMistake = 0.0f;
+    float NextHealBox = 0.0f;
+    FVector AtticSpot;
+    TWeakObjectPtr<ABuildingContainer> AtticChest;
+    int32_t AtticTried = 0;
+    int32_t AtticSide = -1;
+    float AtticUntil = 0.0f;
+    float AtticSince = 0.0f;
+    float LastAtticTime = -100.0f;
+    FVector HeightSpot;
+    float HeightUntil = 0.0f;
+    float NextHeightSearch = 0.0f;
+    bool bAtHeight = false;
+    TWeakObjectPtr<AFortPawn> Suspect;
+    // The enemy it has really seen, or that shot it: only that one is followed out of view (not one it just heard, or was told of).
+    TWeakObjectPtr<AFortPawn> Engaged;
+    float SuspectAmount = 0.0f;
+    float SuspectTime = -100.0f;
+    float NextGuessTime = 0.0f;
+    float LastAimWanderTime = 0.0f;
     float TrackingErrorMultiplier = 1.0f;
     float TrackingOffsetModifier = 0.0f;
     float TrackingPredictionError = 0.0f;

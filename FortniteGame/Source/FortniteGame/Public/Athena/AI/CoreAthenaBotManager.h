@@ -14,6 +14,7 @@
 #include <cstdint>
 
 class ABuildingContainer;
+class ABuildingWall;
 class AAthenaBarrierObjective;
 class AAthenaCapturePoint;
 class AFortAthenaSupplyDrop;
@@ -72,6 +73,13 @@ struct FCoreAthenaBotContainer
     TWeakObjectPtr<ABuildingContainer> Container;
     FVector Location;
     bool bChest = false;
+};
+
+// A wall with a door in it.
+struct FCoreAthenaBotDoor
+{
+    TWeakObjectPtr<ABuildingWall> Wall;
+    FVector Location;
 };
 
 // A supply drop (or llama) not opened yet; bLanded once it hasn't moved between two looks.
@@ -320,7 +328,19 @@ public:
     void ForgetLoot(AFortPickup* Pickup);
     // The island's unsearched chests and ammo boxes, and a container a bot searched (its loot is looked for next tick).
     const TArray<FCoreAthenaBotContainer>& GetContainers() const { return Containers; }
+    const TArray<FCoreAthenaBotDoor>& GetDoors() const { return Doors; }
     void OnContainerSearched(ABuildingContainer* Container);
+    // Local change: a chest or a door opened by Source, heard by the bots within Range.
+    BotBrain::FDangerMap& GetDanger() { return Danger; }
+    BotBrain::FJournal& GetJournal() { return Journal; }
+    // Local change (v13): each match's brains (bots_cerveau.txt beside Core.dll: nouveau, ancien, or mixte for half and half to
+    // compare them), a clean danger map and a new journal (bots_decisions.csv there).
+    void StartBrains(float Now);
+    void LogBrains(float Now);
+    // The match is over: each group's figures go to bots_resultats.csv, and the next match between bots comes.
+    void FinishBrains(float Now);
+    void PlayNextBotMatch();
+    void ReportQuietNoise(AFortPawn* Source, const FVector& Where, float Range, float Now);
     const TArray<FCoreAthenaBotSupplyDrop>& GetSupplyDrops() const { return SupplyDrops; }
     void OnSupplyDropOpened(AFortAthenaSupplyDrop* SupplyDrop);
     // The bots on their way to a supply drop.
@@ -572,6 +592,15 @@ private:
     // The players whose fill choice a warmup answer has given (SetFillAnswered).
     TSet<FString> FillAnsweredAccounts;
     TArray<TUniquePtr<FCoreAthenaBotController>> PlayerBots;
+    BotBrain::FDangerMap Danger;
+    BotBrain::FJournal Journal;
+    TArray<FCoreAthenaBotDoor> Doors;
+    float NextBrainLog = 0.0f;
+    float NextBrainSample = 0.0f;
+    std::vector<BotBrain::FTuning> BrainGroups;
+    FString MatchStamp;
+    bool bBotMatchesDone = false;
+    double NextAutoRead = 0.0;
     int32_t NextBotIndex = 0;
     // This match's shuffled order of the name list.
     TArray<int32_t> NameOrder;
