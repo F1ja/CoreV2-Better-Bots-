@@ -14655,9 +14655,16 @@ void FCoreAthenaBotController::DropInventory()
     AFortGameStateAthena* GameState = World ? Cast<AFortGameStateAthena>(reinterpret_cast<UObject*>(World->GetGameState())) : nullptr;
     UClass* const OverrideClass = AFortAthenaMutator_InventoryOverride::StaticClass();
     const TArray<UObject*>* MutatorList = GameState && OverrideClass && AFortAthenaMutator_InventoryOverride::HasDropOverrides() ? GameState->GetGameplayMutatorList() : nullptr;
+    // 1.11's Playground, which has no such mutator: a bot that comes back keeps everything, as its players do.
+    const bool bKeepsAll = AFortGameModeAthena::IsPlayground() && GameMode->IsRespawningAllowed(GetPlayerState());
     int32_t Kept = 0;
     const auto ShouldDrop = [&](UFortItemDefinition* Definition)
     {
+        if (bKeepsAll)
+        {
+            ++Kept;
+            return false;
+        }
         for (int32_t Index = 0; MutatorList && Definition && Index < MutatorList->Num(); ++Index)
         {
             UObject* Mutator = (*MutatorList)[Index];
@@ -14734,7 +14741,8 @@ void FCoreAthenaBotController::DropInventory()
     }
     if (Kept > 0)
     {
-        UE_LOG(LogAthenaBots, Log, TEXT("Battle Royale bots: %s keeps %d items, the game state's mutators say so, and drops %d"), *BotName, Kept, Drops.Num());
+        UE_LOG(LogAthenaBots, Log, TEXT("Battle Royale bots: %s keeps %d items, %s, and drops %d"), *BotName, Kept,
+            bKeepsAll ? L"as Playground's players do" : L"the game state's mutators say so", Drops.Num());
     }
     // What it dropped left its inventory; what a mutator kept stays in it.
     SyncSpectatorInventory();
