@@ -3062,6 +3062,10 @@ bool FCoreAthenaBotController::SpawnPawnAt(const FVector& Location, float Yaw, b
 
     if (bSkydive && Natives::AFortPlayerPawnAthena_BeginSkydiving)
     {
+        if (AFortGameModeAthena::IsPlayground())
+        {
+            Pawn->LowerPlaygroundParachute();
+        }
         Pawn->BeginSkydiving(true);
     }
     return true;

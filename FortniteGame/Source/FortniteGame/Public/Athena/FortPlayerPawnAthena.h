@@ -92,6 +92,9 @@ public:
     // Core's, for a skydiving pawn without a player controller on 1.7.2 to 1.9.1 (CoreV2 #877): sets
     // bIsBelowAutoDeployTestHeight, which the build's Tick only does for a player's there. Nothing from 1.10 on.
     void UpdateBelowAutoDeployTestHeight();
+    // Core's, for 1.11's Playground, before the pawn skydives: its parachute opens by itself
+    // AFortGameModeAthena::PlaygroundParachuteLowering lower over the ground than the build has it.
+    void LowerPlaygroundParachute();
 
     // 1.8.1's auto pickup (0x42A570), restored where the build strips it (1.8.2): the capsule's overlap with ammo, a
     // trap or a resource picks it up.

@@ -24,6 +24,8 @@
 #endif
 #include "FortGameFeaturePluginManager.h"
 #include "FortGlobals.h"
+#include "FortAssetManager.h"
+#include "FortGameData.h"
 #include "FortKismetLibrary.h"
 #include "FortRuntimeOptions.h"
 #include "Containers/StringConv.h"
@@ -1314,6 +1316,10 @@ APawn* AFortGameModeAthena::SpawnDefaultPawnFor_Implementation(AController* NewP
         else if (Pawn)
         {
             UE_LOG(LogFortGameModeAthena, Log, TEXT("Battle Royale: %s leaves the aircraft as %s (0x%llX)"), *NewPlayer->GetName(), *Pawn->GetName(), reinterpret_cast<uintptr_t>(Pawn));
+            if (AFortPlayerPawnAthena* const LeavingPawn = IsPlayground() ? Cast<AFortPlayerPawnAthena>(reinterpret_cast<UObject*>(Pawn)) : nullptr)
+            {
+                LeavingPawn->LowerPlaygroundParachute();
+            }
             // 12.00: off the bus the player can no longer thank the driver (the client sends ServerThankBusDriver only while
             // IsInAircraft), so Deadpool's "don't thank the bus driver" is settled here. Nothing in 12.00 calls
             // ServerThankBusDriverCheck: its server-side caller is stripped. Both ways off the bus come here, the jump
@@ -5006,6 +5012,52 @@ bool AFortGameModeAthena::IsPlayground()
     return GameMode && GameMode->CurrentPlaylistId == PlaygroundPlaylistId;
 }
 
+static void GivePlaygroundEliminationItems(AController* Eliminator)
+{
+#if WITH_SERVER_CODE
+    UFortGameData* const GameData = UFortAssetManager::Get().GetGameData();
+    const auto Ammo = [](const wchar_t* Path) { return LoadObject<UFortWorldItemDefinition>(nullptr, Path); };
+    struct FGrant
+    {
+        UFortWorldItemDefinition* Definition;
+        int32_t Count;
+    };
+    const FGrant Grants[] =
+    {
+        { GameData ? GameData->GetWoodItemDefinition() : nullptr, AFortGameModeAthena::PlaygroundEliminationMaterials },
+        { GameData ? GameData->GetStoneItemDefinition() : nullptr, AFortGameModeAthena::PlaygroundEliminationMaterials },
+        { GameData ? GameData->GetMetalItemDefinition() : nullptr, AFortGameModeAthena::PlaygroundEliminationMaterials },
+        { Ammo(L"/Game/Athena/Items/Ammo/AthenaAmmoDataShells.AthenaAmmoDataShells"), AFortGameModeAthena::PlaygroundEliminationShells },
+        { Ammo(L"/Game/Athena/Items/Ammo/AthenaAmmoDataBulletsMedium.AthenaAmmoDataBulletsMedium"), AFortGameModeAthena::PlaygroundEliminationMedium },
+        { Ammo(L"/Game/Athena/Items/Ammo/AthenaAmmoDataBulletsLight.AthenaAmmoDataBulletsLight"), AFortGameModeAthena::PlaygroundEliminationLight },
+        { Ammo(L"/Game/Athena/Items/Ammo/AthenaAmmoDataBulletsHeavy.AthenaAmmoDataBulletsHeavy"), AFortGameModeAthena::PlaygroundEliminationHeavy },
+        { Ammo(L"/Game/Athena/Items/Ammo/AmmoDataRockets.AmmoDataRockets"), AFortGameModeAthena::PlaygroundEliminationRockets },
+    };
+    AFortPlayerController* const Player = Cast<AFortPlayerController>(reinterpret_cast<UObject*>(Eliminator));
+    FCoreAthenaBotManager* const BotManager = Player ? nullptr : FCoreAthenaBotManager::Get();
+    FCoreAthenaBotController* const Bot = BotManager ? BotManager->FindBot(reinterpret_cast<const UObject*>(Eliminator)) : nullptr;
+    int32_t Given = 0;
+    for (const FGrant& Grant : Grants)
+    {
+        if (!Grant.Definition)
+        {
+            continue;
+        }
+        if (Player)
+        {
+            UFortKismetLibrary::K2_GiveItemToPlayer(Player, Grant.Definition, Grant.Count, true, 1, false, true);
+            ++Given;
+        }
+        else if (Bot && Bot->GiveGrantedItem(Grant.Definition, Grant.Count))
+        {
+            ++Given;
+        }
+    }
+    constexpr int32_t NumGrants = static_cast<int32_t>(sizeof(Grants) / sizeof(Grants[0]));
+    UE_LOG(LogFortGameModeAthena, Log, TEXT("Playground: %s's elimination gives them %d of %d kinds of materials and ammo"), *Eliminator->GetName(), Given, NumGrants);
+#endif
+}
+
 void AFortGameModeAthena::RestorePlaygroundEliminator(AController* Eliminator)
 {
 #if WITH_SERVER_CODE
@@ -5014,10 +5066,17 @@ void AFortGameModeAthena::RestorePlaygroundEliminator(AController* Eliminator)
     {
         return;
     }
-    Pawn->SetHealth(Pawn->GetMaxHealth());
+    const float HealthBefore = Pawn->GetHealth();
+    const float ShieldBefore = Pawn->GetShield();
+    // A health that is full is left alone, as SetShield leaves a full shield.
+    if (HealthBefore < Pawn->GetMaxHealth())
+    {
+        Pawn->SetHealth(Pawn->GetMaxHealth());
+    }
     const bool bShield = Pawn->SetShield(Pawn->GetMaxShield());
-    UE_LOG(LogFortGameModeAthena, Log, TEXT("Playground: %s's elimination gives them %.0f health and %.0f shield%s"), *Eliminator->GetName(), Pawn->GetHealth(), Pawn->GetShield(),
-        bShield ? L"" : L" (no shield to set)");
+    UE_LOG(LogFortGameModeAthena, Log, TEXT("Playground: %s's elimination takes them from %.0f health and %.0f shield to %.0f and %.0f%s"), *Eliminator->GetName(), HealthBefore, ShieldBefore,
+        Pawn->GetHealth(), Pawn->GetShield(), bShield ? L"" : L" (no shield to set)");
+    GivePlaygroundEliminationItems(Eliminator);
 #endif
 }
 
@@ -5069,6 +5128,7 @@ void AFortGameModeAthena::RespawnPlaygroundPlayer(AFortPlayerControllerAthena* C
     }
     Pawn->SetHealth(Pawn->GetMaxHealth());
     Pawn->SetShield(PlaygroundRespawnShield);
+    Pawn->LowerPlaygroundParachute();
     const bool bSkydive = AFortPlayerPawnAthena::HasIsSkydiving() && Finder::ResolveBotSkydiveLive(AFortPlayerPawnAthena::IsSkydivingOffset());
     if (bSkydive)
     {

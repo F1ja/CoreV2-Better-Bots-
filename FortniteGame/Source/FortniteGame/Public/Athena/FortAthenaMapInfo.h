@@ -140,6 +140,9 @@ public:
     // Under it a skydiving pawn looks for the ground to open its parachute (AFortPlayerPawnAthena::Tick).
     DefineUStructProperty(FScalableFloat, SkydivingScanForImpactWorldZ)
     static bool HasSkydivingScanForImpactWorldZ() { return Member_SkydivingScanForImpactWorldZ.IsAvailable(); }
+    // How far ahead it looks: the ground that near forces the parachute open.
+    DefineUStructProperty(FScalableFloat, ParachuteDeployTraceForGroundDistance)
+    static bool HasParachuteDeployTraceForGroundDistance() { return Member_ParachuteDeployTraceForGroundDistance.IsAvailable(); }
     // The vehicles the map's spawners may spawn, with their spawn percents.
     DefineUStructArrayProperty(FVehicleClassDetails, VehicleClassDetails)
     static bool HasVehicleClassDetails() { return Member_VehicleClassDetails.IsAvailable() && FVehicleClassDetails::IsAvailable(); }

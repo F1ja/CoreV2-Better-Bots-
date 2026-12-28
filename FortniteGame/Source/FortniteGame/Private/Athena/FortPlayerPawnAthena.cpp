@@ -3,6 +3,7 @@
 #include "Abilities/FortAbilitySystemComponent.h"
 #include "AbilitySystemComponent.h"
 #include "Athena/FortAthenaMapInfo.h"
+#include "Athena/FortGameModeAthena.h"
 #include "Athena/FortGameStateAthena.h"
 #include "Athena/FortPlayerControllerAthena.h"
 #include "Engine/World.h"
@@ -100,6 +101,57 @@ void AFortPlayerPawnAthena::BeginSkydiving(bool bFromBus)
         bLogged = true;
         UE_LOG(LogFortPlayerPawnAthena, Log, TEXT("Battle Royale: %s skydives without BeginSkydiving's player-controller part, as on 1.9 (controller %s, flag +0x%llX)"), *GetName(),
             *(PawnController ? PawnController->GetName() : FString(L"none")), ServerFlag);
+    }
+#endif
+}
+
+void AFortPlayerPawnAthena::LowerPlaygroundParachute()
+{
+#if WITH_SERVER_CODE
+    // The distance the pawn's Tick traces for the ground over, to force the parachute open on a hit, on the server
+    // (UpdateBelowAutoDeployTestHeight). Best guess that 1.11 reflects it on the map info, as its other skydive heights,
+    // or else on the pawn: 1.11's own wasn't read, so which one is there is logged.
+    const auto Lower = [](float Usual)
+    {
+        const float Lowered = FMath::Min(Usual, FMath::Max(Usual - AFortGameModeAthena::PlaygroundParachuteLowering, AFortGameModeAthena::PlaygroundLowestParachute));
+        UE_LOG(LogFortPlayerPawnAthena, Log, TEXT("Playground: parachutes open by themselves %.0f over the ground, not %.0f"), Lowered, Usual);
+        return Lowered;
+    };
+    UWorld* const World = GetWorld();
+    AFortGameStateAthena* const GameState = World ? Cast<AFortGameStateAthena>(reinterpret_cast<UObject*>(World->GetGameState())) : nullptr;
+    AFortAthenaMapInfo* const MapInfo = GameState ? static_cast<AFortAthenaMapInfo*>(GameState->MapInfo) : nullptr;
+    // Once a map: every pawn that skydives comes here, and the value is the map's.
+    static FWeakObjectPtr LoweredMapInfo;
+    if (MapInfo && AFortAthenaMapInfo::HasParachuteDeployTraceForGroundDistance())
+    {
+        UObject* const MapObject = reinterpret_cast<UObject*>(MapInfo);
+        if (LoweredMapInfo.Get() != MapObject)
+        {
+            LoweredMapInfo = MapObject;
+            FScalableFloat& Distance = MapInfo->ParachuteDeployTraceForGroundDistance;
+            const float Lowered = Lower(Distance.GetValueAtLevel(0.0f));
+            // The value alone, without the curve that scales it.
+            FCurveTableRowHandle& Curve = Distance.Curve;
+            Curve.CurveTable = nullptr;
+            Distance.Value = Lowered;
+        }
+        return;
+    }
+    static UProperty* const PawnDistance = StaticClass()->FindPropertyByName(FName(L"ParachuteDeployTraceForGroundDistance", FNAME_Find));
+    static const bool bFloat = PawnDistance && PawnDistance->GetClass()->HasAnyCastFlag(CASTCLASS_UFloatProperty);
+    if (bFloat)
+    {
+        // From the class's own value, so a pawn that skydives twice isn't lowered twice.
+        static const float Lowered = Lower(*PawnDistance->ContainerPtrToValuePtr<float>(GetClass()->GetDefaultObject()));
+        *PawnDistance->ContainerPtrToValuePtr<float>(this) = Lowered;
+        return;
+    }
+    static bool bLogged = false;
+    if (!bLogged)
+    {
+        bLogged = true;
+        UE_LOG(LogFortPlayerPawnAthena, Warning, TEXT("Playground: parachutes open at their usual height, ParachuteDeployTraceForGroundDistance %s"),
+            !MapInfo ? L"has no map info to be on" : PawnDistance ? L"isn't a float" : L"is neither the map info's nor the pawn's");
     }
 #endif
 }

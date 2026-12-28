@@ -429,7 +429,18 @@ public:
     // Server: has Controller, who died at DeathLocation, restart in PlaygroundRespawnDelay seconds.
     void SchedulePlaygroundRespawn(AFortPlayerControllerAthena* Controller, const FVector& DeathLocation);
     void RespawnPlaygroundPlayer(AFortPlayerControllerAthena* Controller, const FVector& DeathLocation);
-    // Server: Eliminator's pawn, if it still stands, has its full health and shield.
+    // How much lower than usual a skydiver's parachute opens by itself over the ground, and never under the second.
+    static constexpr float PlaygroundParachuteLowering = 3500.0f;
+    static constexpr float PlaygroundLowestParachute = 2000.0f;
+    // What an elimination gives: each of wood, stone and metal, then each ammo.
+    static constexpr int32_t PlaygroundEliminationMaterials = 200;
+    static constexpr int32_t PlaygroundEliminationShells = 50;
+    static constexpr int32_t PlaygroundEliminationMedium = 150;
+    static constexpr int32_t PlaygroundEliminationLight = 200;
+    static constexpr int32_t PlaygroundEliminationHeavy = 60;
+    static constexpr int32_t PlaygroundEliminationRockets = 25;
+    // Server: Eliminator's pawn, if it still stands, has its full health and shield, and the elimination's materials and
+    // ammo (what the inventory has no room for drops at its feet).
     static void RestorePlaygroundEliminator(AController* Eliminator);
 
     // Battle Royale's changes to a dead player's death report, after AFortPlayerControllerZone::PrepareDeathReport

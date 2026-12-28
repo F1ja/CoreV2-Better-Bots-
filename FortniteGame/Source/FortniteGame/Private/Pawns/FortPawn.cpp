@@ -395,9 +395,9 @@ bool AFortPawn::ForceMaxShield(float NewMaxShield)
     return true;
 }
 
-// CurrentShield's base value set as an item's effect sets it, through the ability system and so its aggregator: the native
-// effect class's default object, instant and without any modifier of its own, overrides the attribute for this one call.
-static bool SetShieldWithEffect(AFortPawn* Pawn, float Value)
+// CurrentShield's base value changed as an item's effect changes it, through the ability system and so its aggregator: the
+// native effect class's default object, instant and without any modifier of its own, has one for this one call.
+static bool ApplyShieldEffect(AFortPawn* Pawn, EGameplayModOp ModifierOp, float Value)
 {
     UAbilitySystemComponent* const AbilitySystem = Pawn->AbilitySystemComponent;
     UClass* const EffectClass = UGameplayEffect::StaticClass();
@@ -411,7 +411,7 @@ static bool SetShieldWithEffect(AFortPawn* Pawn, float Value)
     FGameplayModifierInfo& Modifier = Effect->Modifiers.AddDefaulted();
     FGameplayAttribute& Attribute = Modifier.Attribute;
     Attribute = FGameplayAttribute(ShieldProperty);
-    Modifier.ModifierOp = EGameplayModOp::GetOverride();
+    Modifier.ModifierOp = ModifierOp;
     FGameplayEffectModifierMagnitude& Magnitude = Modifier.ModifierMagnitude;
     Magnitude.MagnitudeCalculationType = EGameplayEffectMagnitudeCalculation::GetScalableFloat();
     FScalableFloat& Scalable = Magnitude.ScalableFloatMagnitude;
@@ -455,7 +455,15 @@ bool AFortPawn::SetShield(float NewShield)
     // every hit went to the health. Best guess that the other old builds need it too; only Playground asks for it so far.
     if (AFortGameModeAthena::IsPlayground())
     {
-        const bool bApplied = SetShieldWithEffect(this, Value);
+        // A shield the pawn has is topped up by what is missing, as a potion does it, and a full one is left alone: overriding
+        // it left the bar full and every hit went to the health (the second of two eliminations in a row). Why wasn't
+        // read from the build. Overriding an empty one works (a respawn).
+        const float Current = ShieldData.CurrentValue;
+        if (FMath::Abs(Current - Value) < 0.5f)
+        {
+            return true;
+        }
+        const bool bApplied = Current > 0.0f ? ApplyShieldEffect(this, EGameplayModOp::GetAdditive(), Value - Current) : ApplyShieldEffect(this, EGameplayModOp::GetOverride(), Value);
         const float Result = ShieldData.CurrentValue;
         if (bApplied && FMath::Abs(Result - Value) < 0.5f)
         {
