@@ -2047,6 +2047,12 @@ void FCoreAthenaBotManager::ReadPlaylistTeams()
         TeamSize = Forced;
         Teams = 100 / Forced;
     }
+    if (AFortGameModeAthena::IsPlayground())
+    {
+        // Everyone for themselves, whatever the playlist's squads: a bot alone on its team is out at once, never down.
+        TeamSize = 1;
+        Teams = 100;
+    }
     if (Teams > 0 && TeamSize > 0 && (Teams != PlaylistTeams || TeamSize != PlaylistTeamSize))
     {
         PlaylistTeams = Teams;
@@ -3715,6 +3721,11 @@ void FCoreAthenaBotManager::RemoveFromAliveBots(FCoreAthenaBotController* Bot, A
     const int32_t TeamsBefore = AliveTeams(true).Num();
     AFortPlayerStateAthena* State = Bot->GetPlayerState();
     FCoreAthenaBotController* KillerBot = FindBot(KillerState);
+    if (KillerState && KillerState != State && bAircraftStarted && AFortGameModeAthena::IsPlayground())
+    {
+        AFortGameModeAthena::RestorePlaygroundEliminator(KillerBot ? reinterpret_cast<AController*>(KillerBot->GetController())
+            : Cast<AController>(reinterpret_cast<UObject*>(KillerState->GetOwner())));
+    }
     if (KillerBot && KillerBot != Bot)
     {
         KillerBot->AddKill(true);

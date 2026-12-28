@@ -16060,7 +16060,7 @@ void FCoreAthenaBotController::OnPossesedPawnDied(AFortPlayerStateAthena* Killer
         AFortGameStateAthena* const GameState = Cast<AFortGameStateAthena>(reinterpret_cast<UObject*>(World->GetGameState()));
         UFortPlaylistAthena* const Playlist = GameState && UFortPlaylistAthena::HasRespawnTime() ? GameState->GetCurrentPlaylist() : nullptr;
         const float PlaylistDelay = Playlist ? Playlist->RespawnTime.GetValueAtLevel(0.0f) : 0.0f;
-        const float Delay = PlaylistDelay > 0.0f ? PlaylistDelay : RespawnDelay;
+        const float Delay = AFortGameModeAthena::IsPlayground() ? AFortGameModeAthena::PlaygroundRespawnDelay : PlaylistDelay > 0.0f ? PlaylistDelay : RespawnDelay;
         RespawnTime = World->GetTimeSeconds() + Delay;
         RespawnFallbackTime = World->GetTimeSeconds() + RespawnDelay;
         UE_LOG(LogAthenaBots, Log, TEXT("Battle Royale bots: %s respawns in %.0f s, the playlist brings its players back"), *BotName, Delay);
@@ -16151,7 +16151,7 @@ void FCoreAthenaBotController::RespawnPlayerAfterDeath(float Now)
     }
     // The playlist's RespawnHeight where it has one, before 5.41 the bus's height (AFortGameModeAthena::GetRespawnHeight),
     // as a player's respawn.
-    const float RespawnHeight = GameMode->GetRespawnHeight(DeathLocation);
+    const float RespawnHeight = AFortGameModeAthena::IsPlayground() ? AFortGameModeAthena::PlaygroundRespawnHeight : GameMode->GetRespawnHeight(DeathLocation);
     const FVector Start(DeathLocation.X, DeathLocation.Y, DeathLocation.Z + RespawnHeight);
 
     // The body goes, as the restarted player's old pawn does.
@@ -16221,6 +16221,11 @@ void FCoreAthenaBotController::RespawnPlayerAfterDeath(float Now)
         return;
     }
     RespawnTime = -1.0f;
+    if (AFortPlayerPawnAthena* const NewPawn = AFortGameModeAthena::IsPlayground() ? GetPawn() : nullptr)
+    {
+        NewPawn->SetHealth(NewPawn->GetMaxHealth());
+        NewPawn->SetShield(AFortGameModeAthena::PlaygroundRespawnShield);
+    }
     // Alive again to the clients (IsDead reads DeathInfo's bInitialized, which the death set): the death info cleared,
     // as AFortPlayerControllerAthena::RespawnPlayerAfterDeath (4.2 0xA57AD0) clears a player's once they are back. Every
     // change of DeathInfo replicates as OnRep_DeathInfo, which adds a kill feed line whenever its FinisherOrDowner is set

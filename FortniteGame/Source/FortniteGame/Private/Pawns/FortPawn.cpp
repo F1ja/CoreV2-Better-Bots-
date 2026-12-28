@@ -4,6 +4,7 @@
 #include "Containers/StaticArray.h"
 #include "Abilities/GameplayAbility.h"
 #include "AbilitySystemComponent.h"
+#include "Athena/FortGameModeAthena.h"
 #include "Athena/FortPlayerPawnAthena.h"
 #include "Finder.h"
 #include "Engine/NetConnection.h"
@@ -394,6 +395,32 @@ bool AFortPawn::ForceMaxShield(float NewMaxShield)
     return true;
 }
 
+// CurrentShield's base value set as an item's effect sets it, through the ability system and so its aggregator: the native
+// effect class's default object, instant and without any modifier of its own, overrides the attribute for this one call.
+static bool SetShieldWithEffect(AFortPawn* Pawn, float Value)
+{
+    UAbilitySystemComponent* const AbilitySystem = Pawn->AbilitySystemComponent;
+    UClass* const EffectClass = UGameplayEffect::StaticClass();
+    UGameplayEffect* const Effect = EffectClass ? static_cast<UGameplayEffect*>(EffectClass->GetDefaultObject()) : nullptr;
+    UClass* const SetClass = UFortHealthSet::StaticClass();
+    UProperty* const ShieldProperty = SetClass ? SetClass->FindPropertyByName(FName(L"CurrentShield", FNAME_Find)) : nullptr;
+    if (!AbilitySystem || !Effect || !ShieldProperty || Effect->Modifiers.Num() > 0)
+    {
+        return false;
+    }
+    FGameplayModifierInfo& Modifier = Effect->Modifiers.AddDefaulted();
+    FGameplayAttribute& Attribute = Modifier.Attribute;
+    Attribute = FGameplayAttribute(ShieldProperty);
+    Modifier.ModifierOp = EGameplayModOp::GetOverride();
+    FGameplayEffectModifierMagnitude& Magnitude = Modifier.ModifierMagnitude;
+    Magnitude.MagnitudeCalculationType = EGameplayEffectMagnitudeCalculation::GetScalableFloat();
+    FScalableFloat& Scalable = Magnitude.ScalableFloatMagnitude;
+    Scalable.Value = Value;
+    const bool bApplied = AbilitySystem->BP_ApplyGameplayEffectToSelf(EffectClass, 1.0f).IsSet();
+    Effect->Modifiers.Empty();
+    return bApplied;
+}
+
 bool AFortPawn::SetShield(float NewShield)
 {
     UFortHealthSet* Set = HealthSet;
@@ -422,9 +449,32 @@ bool AFortPawn::SetShield(float NewShield)
             return true;
         }
     }
-    // Before 6.01 no pawn function sets the shield: CurrentShield's base value, which a later effect on it starts from,
-    // and its current value.
     FFortGameplayAttributeData& ShieldData = Set->CurrentShield;
+    // Before 6.01 no pawn function sets the shield. 1.11's Playground sets it by an effect: a player who comes back keeps
+    // the ability system, whose aggregator still had the shield they died with, so written past it the HUD showed 50 and
+    // every hit went to the health. Best guess that the other old builds need it too; only Playground asks for it so far.
+    if (AFortGameModeAthena::IsPlayground())
+    {
+        const bool bApplied = SetShieldWithEffect(this, Value);
+        const float Result = ShieldData.CurrentValue;
+        if (bApplied && FMath::Abs(Result - Value) < 0.5f)
+        {
+            static bool bLoggedOnce = false;
+            if (!bLoggedOnce)
+            {
+                bLoggedOnce = true;
+                UE_LOG(LogFort, Log, TEXT("SetShield: %s has %.0f shield by a gameplay effect"), *GetName(), Result);
+            }
+            ForceNetUpdate();
+            if (APlayerState* State = PlayerState)
+            {
+                State->ForceNetUpdate();
+            }
+            return true;
+        }
+        UE_LOG(LogFort, Error, TEXT("SetShield: the gameplay effect %s and left %s %.0f shield, not %.0f; written directly"), bApplied ? L"ran" : L"couldn't run", *GetName(), Result, Value);
+    }
+    // CurrentShield's base value, which a later effect on it starts from, and its current value.
     ShieldData.BaseValue = Value;
     ShieldData.CurrentValue = Value;
     ForceNetUpdate();

@@ -5152,6 +5152,10 @@ bool AFortGameModeAthena::IsRespawningAllowed(AFortPlayerState* PlayerState)
 
 bool AFortGameModeAthena::GetDBNOEnabled(AFortPlayerState* PlayerState)
 {
+    if (IsPlayground())
+    {
+        return false;
+    }
     AFortGameStateAthena* GameState = AthenaGameStateOf(this);
     if (Natives::AFortGameModeAthena_GetDBNOEnabled)
     {

@@ -15,6 +15,7 @@ class EGameplayModOp
     DefineUnrealEnum(EGameplayModOp, GameplayAbilities)
     DefineUEnumValue(Additive)
     DefineUEnumValue(Multiplicitive)
+    DefineUEnumValue(Override)
 };
 
 class EGameplayEffectMagnitudeCalculation

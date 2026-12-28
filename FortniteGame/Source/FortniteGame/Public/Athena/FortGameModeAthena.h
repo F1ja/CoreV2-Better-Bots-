@@ -417,7 +417,7 @@ public:
     static constexpr float PlaygroundLength = 3600.0f;
     static constexpr float PlaygroundStormLength = 3300.0f;
     static constexpr float PlaygroundHarvestMultiplier = 3.0f;
-    static constexpr float PlaygroundRespawnHeight = 10000.0f;
+    static constexpr float PlaygroundRespawnHeight = 17500.0f;
     static constexpr float PlaygroundRespawnShield = 50.0f;
     static constexpr int32_t PlaygroundAmmoMultiplier = 5;
     // How many times a chest or a floor loot spot may roll until it has a shield item: about as many times the shields.
