@@ -475,17 +475,21 @@ bool UFortLootPackage::PickLootDrops(TStructArray<FFortItemEntry>& OutLootToDrop
     return bDroppedAny;
 }
 
-// Whether a package row gives a weapon that is rare (EFortRarity's Sturdy, 2) or better. Battle Royale's consumables are
-// weapon definitions too, so the weapons are told by their WID_ names.
-static bool IsRareWeaponRow(FFortLootPackageData& Row)
+// WeaponRarityWeightMults' factor for a package row, 1 for one that gives no weapon. Battle Royale's consumables are weapon
+// definitions too, so the weapons are told by their WID_ names.
+static float WeaponRarityWeightMult(FFortLootPackageData& Row)
 {
-    constexpr uint8_t RareRarity = 2;
+    constexpr int32_t HighestRarity = 4;
     if (Row.ItemDefinition.ToStringReference().IsNull() || !UFortItemDefinition::HasRarity())
     {
-        return false;
+        return 1.0f;
     }
     UFortItemDefinition* const ItemDefinition = Row.ItemDefinition.LoadSynchronous();
-    return ItemDefinition && ItemDefinition->GetName().StartsWith(L"WID_") && ItemDefinition->GetRarity() >= RareRarity;
+    if (!ItemDefinition || !ItemDefinition->GetName().StartsWith(L"WID_"))
+    {
+        return 1.0f;
+    }
+    return UFortLootPackage::WeaponRarityWeightMults[FMath::Min(static_cast<int32_t>(ItemDefinition->GetRarity()), HighestRarity)];
 }
 
 void UFortLootPackage::PickLootDropsFromLootPackage(TStructArray<FFortItemEntry>& OutLootToDrop, FName LootPackageName, int32_t WorldLevel, int32_t LootPackageCategory, UAbilitySystemComponent* AbilitySystemComponent, const FGameplayTagContainer& ContextTags, bool bAllowBonusDrops, const TMap<FName, float>* NamedWeightsMap, FFortBuildingRandomList* RandomList)
@@ -505,7 +509,7 @@ void UFortLootPackage::PickLootDropsFromLootPackage(TStructArray<FFortItemEntry>
     const auto RowWeight = [NamedWeightsMap, bNamedWeights](FFortLootPackageData& Row, bool* bOutTakenOut = nullptr)
     {
         const float RowsOwn = Row.Weight;
-        const float Weight = RareWeaponWeightMult != 1.0f && RowsOwn > 0.0f && IsRareWeaponRow(Row) ? RowsOwn * RareWeaponWeightMult : RowsOwn;
+        const float Weight = WeaponRarityWeightMults && RowsOwn > 0.0f ? RowsOwn * WeaponRarityWeightMult(Row) : RowsOwn;
         if (!bNamedWeights)
         {
             return Weight;

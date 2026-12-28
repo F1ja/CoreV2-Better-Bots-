@@ -24,6 +24,7 @@
 #include "UI/FortAsyncAction_ShowPartyDialog.h"
 #include "UI/FortPartyContext.h"
 #include "UI/FortUITeamInfo.h"
+#include "UI/FrontEnd/FortMissionGenerator.h"
 
 static void Start();
 
@@ -116,6 +117,7 @@ static void Start()
         AFortPlayerController::HookEditActions();
         UFortAsyncAction_ShowPartyDialog::HookNatives();
         UFortPartyContext::StartAthenaPartyBar();
+        UFortMissionGenerator::StartPlaygroundTile();
         ACharacter::HookCheatMovement();
         ACharacter::OnCheatMovement = &UFortCheatManager::OnCheatMovement;
         UFortCheatManager::StartDisguiseView();

@@ -721,6 +721,7 @@ static FMatchEvents MatchEvents;
 
 // Playground: the player RespawnPlaygroundPlayer is restarting and where they died, for the pawn's spawn inside that call.
 static AController* PlaygroundRespawning = nullptr;
+static constexpr uint32_t PlaygroundChangelist = 3807424;
 static FVector PlaygroundDeathLocation;
 
 // Core's natives on the Battle Royale game mode's class, which the game's delegates call
@@ -1231,7 +1232,7 @@ APawn* AFortGameModeAthena::SpawnDefaultPawnFor_Implementation(AController* NewP
     if (bPlaygroundRespawn && StartSpot)
     {
         bRespawnInAir = true;
-        RespawnHeight = GetRespawnHeight(PlaygroundDeathLocation);
+        RespawnHeight = PlaygroundRespawnHeight;
         RespawnLocation = PlaygroundDeathLocation + FVector(0.0f, 0.0f, RespawnHeight);
     }
     else if (!Aircraft && !bRebooting && !bRoundStart && StartSpot && NewPlayer && FDeathInfo::HasDeathLocation() && AFortPlayerStateAthena::HasEliminator())
@@ -4634,6 +4635,11 @@ static void ApplyMatchPlaylist(AFortGameModeAthena* Athena)
     // spawners roll again only for other loot tables, and the machines only if they waited for this playlist.
     const bool bOtherTables = Tables != TablesLoot;
     TablesLoot = Tables;
+    if (!bOtherTables && AFortGameModeAthena::IsPlayground())
+    {
+        UE_LOG(LogFortGameModeAthena, Log, TEXT("Playground: the match is one (playlist %d), so the world's loot is rolled again with its odds"), PlaylistId);
+        ABuildingContainer::RollAthenaLootAgain(Athena->GetWorld());
+    }
     if (bOtherTables)
     {
         UE_LOG(LogFortGameModeAthena, Log, TEXT("Battle Royale: the match's playlist %d has other loot tables than playlist %d, so the world's loot is rolled again"), PlaylistId, Previous);
@@ -4990,9 +4996,29 @@ static void CheckTeamSwitches(AFortGameModeAthena* GameMode)
 
 bool AFortGameModeAthena::IsPlayground()
 {
-    constexpr uint32_t PlaygroundChangelist = 3807424;
     static const bool bPlayground = Configuration::Get().bPlayground && Configuration::Get().IsBattleRoyale() && Packed::Changelist() == PlaygroundChangelist;
-    return bPlayground;
+    if (!bPlayground || Configuration::Get().bPlaygroundEveryMatch)
+    {
+        return bPlayground;
+    }
+    UWorld* const World = Natives::GWorld ? static_cast<UWorld*>(GWorld) : nullptr;
+    const AFortGameModeAthena* const GameMode = World ? Cast<AFortGameModeAthena>(reinterpret_cast<UObject*>(World->GetAuthGameMode())) : nullptr;
+    return GameMode && GameMode->CurrentPlaylistId == PlaygroundPlaylistId;
+}
+
+void AFortGameModeAthena::RestorePlaygroundEliminator(AController* Eliminator)
+{
+#if WITH_SERVER_CODE
+    AFortPawn* const Pawn = Eliminator ? Cast<AFortPawn>(reinterpret_cast<UObject*>(Eliminator->GetPawn())) : nullptr;
+    if (!Pawn || Pawn->IsDead() || Pawn->bIsDBNO)
+    {
+        return;
+    }
+    Pawn->SetHealth(Pawn->GetMaxHealth());
+    const bool bShield = Pawn->SetShield(Pawn->GetMaxShield());
+    UE_LOG(LogFortGameModeAthena, Log, TEXT("Playground: %s's elimination gives them %.0f health and %.0f shield%s"), *Eliminator->GetName(), Pawn->GetHealth(), Pawn->GetShield(),
+        bShield ? L"" : L" (no shield to set)");
+#endif
 }
 
 void AFortGameModeAthena::SchedulePlaygroundRespawn(AFortPlayerControllerAthena* Controller, const FVector& DeathLocation)
@@ -5041,6 +5067,8 @@ void AFortGameModeAthena::RespawnPlaygroundPlayer(AFortPlayerControllerAthena* C
         SchedulePlaygroundRespawn(Controller, DeathLocation);
         return;
     }
+    Pawn->SetHealth(Pawn->GetMaxHealth());
+    Pawn->SetShield(PlaygroundRespawnShield);
     const bool bSkydive = AFortPlayerPawnAthena::HasIsSkydiving() && Finder::ResolveBotSkydiveLive(AFortPlayerPawnAthena::IsSkydivingOffset());
     if (bSkydive)
     {
@@ -5048,7 +5076,7 @@ void AFortGameModeAthena::RespawnPlaygroundPlayer(AFortPlayerControllerAthena* C
         Pawn->BeginSkydiving(true);
     }
     Controller->ClientClearDeathNotification();
-    UE_LOG(LogFortGameModeAthena, Log, TEXT("Playground: %s is back as %s%s"), *Controller->GetName(), *Pawn->GetName(), bSkydive ? L", skydiving" : L", but BeginSkydiving wasn't found");
+    UE_LOG(LogFortGameModeAthena, Log, TEXT("Playground: %s is back as %s with %.0f health and %.0f shield%s"), *Controller->GetName(), *Pawn->GetName(), Pawn->GetHealth(), Pawn->GetShield(), bSkydive ? L", skydiving" : L", but BeginSkydiving wasn't found");
 #endif
 }
 
@@ -5837,7 +5865,8 @@ void AFortGameModeAthena::BindMatchEvents()
     Events.bPawnsBound = PawnDiedHandler != nullptr;
     if (Configuration::Get().bPlayground)
     {
-        UE_LOG(LogFortGameModeAthena, Log, TEXT("Playground: %s"), IsPlayground() ? L"on" : L"off, -CorePlayground is for 1.11 (CL-3807424) alone");
+        UE_LOG(LogFortGameModeAthena, Log, TEXT("Playground: %s"), Packed::Changelist() != PlaygroundChangelist ? L"off, -CorePlayground is for 1.11 (CL-3807424) alone"
+            : Configuration::Get().bPlaygroundEveryMatch ? L"on, for every match" : L"on, for the matches of the lobby's Speedy Storm queue (playlist 14)");
     }
     // The last world's match may have gone without its EndGame.
     SetMatchGarbageCollection(this, false);

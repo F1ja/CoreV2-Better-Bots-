@@ -97,6 +97,15 @@ public:
     }
 };
 
+// Its value is an FText.
+class UTextProperty : public UProperty
+{
+    DefineUnrealClass(UTextProperty, CoreUObject)
+
+public:
+    static constexpr EClassCastFlags StaticClassCastFlags = CASTCLASS_UTextProperty;
+};
+
 class UObjectPropertyBase : public UProperty
 {
     DefineUnrealClass(UObjectPropertyBase, CoreUObject)

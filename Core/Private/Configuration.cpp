@@ -38,6 +38,11 @@ void Configuration::Load()
         {
             Current.bPlayground = true;
         }
+        if (EqualsNoCase(Argument, L"-CorePlayground=All"))
+        {
+            Current.bPlayground = true;
+            Current.bPlaygroundEveryMatch = true;
+        }
         if (EqualsNoCase(Argument, L"-CoreBotNoNavigation"))
         {
             Current.bBotNoNavigation = true;

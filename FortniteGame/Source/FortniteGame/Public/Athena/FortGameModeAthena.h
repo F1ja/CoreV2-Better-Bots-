@@ -402,22 +402,35 @@ public:
     // TeleportToSkyDive's height above a spot (AFortPlayerPawnAthena 4.2 0xA98690: 10000 for any height up to 1000).
     static constexpr float DefaultRespawnHeight = 10000.0f;
 
-    // Core's Playground on 1.11 (CL-3807424), which has no such playlist nor any respawn in a match: a Battle Royale server
-    // started with -CorePlayground. Everyone against everyone, up to PlaygroundMaxPlayers; a player who dies comes back
+    // Core's Playground on 1.11 (CL-3807424), which has no such playlist nor any respawn in a match: on a Battle Royale server
+    // started with -CorePlayground, a match of the Speedy Storm queue (PlaygroundPlaylistId; its own tables only speed the
+    // storm up), and with -CorePlayground=All any match. Known from the match's assignment on. Everyone against everyone, up to PlaygroundMaxPlayers; a player who dies comes back
     // over that place PlaygroundRespawnDelay seconds later with their inventory, unless the storm killed them; the storm is
     // slowed to close at PlaygroundStormLength and the match ends at PlaygroundLength, both from the bus on; every placed
-    // chest is there, with rare weapons more often, and harvesting gives PlaygroundHarvestMultiplier times the materials.
+    // chest is there; chests and floor loot have rarer weapons, more shields and PlaygroundAmmoMultiplier times the ammo;
+    // harvesting gives PlaygroundHarvestMultiplier times the materials; an elimination fills the eliminator's health and
+    // shield, and a player comes back with PlaygroundRespawnShield.
     static bool IsPlayground();
+    static constexpr int32_t PlaygroundPlaylistId = 14;
     static constexpr int32_t PlaygroundMaxPlayers = 16;
     static constexpr float PlaygroundRespawnDelay = 5.0f;
     static constexpr float PlaygroundLength = 3600.0f;
     static constexpr float PlaygroundStormLength = 3300.0f;
     static constexpr float PlaygroundHarvestMultiplier = 3.0f;
-    // How much more often than its row says a chest's weapon is one of rare (blue) or better.
-    static constexpr float PlaygroundRareWeaponWeight = 4.0f;
+    static constexpr float PlaygroundRespawnHeight = 10000.0f;
+    static constexpr float PlaygroundRespawnShield = 50.0f;
+    static constexpr int32_t PlaygroundAmmoMultiplier = 5;
+    // How many times a chest or a floor loot spot may roll until it has a shield item: about as many times the shields.
+    static constexpr int32_t PlaygroundShieldRolls = 3;
+    // What a weapon row's weight is multiplied by, by the weapon's rarity (EFortRarity: common, uncommon, rare, epic,
+    // legendary, and what is above).
+    static constexpr float PlaygroundChestWeaponWeights[] = { 1.0f, 1.0f, 8.0f, 16.0f, 24.0f };
+    static constexpr float PlaygroundFloorWeaponWeights[] = { 1.0f, 1.0f, 5.0f, 8.0f, 10.0f };
     // Server: has Controller, who died at DeathLocation, restart in PlaygroundRespawnDelay seconds.
     void SchedulePlaygroundRespawn(AFortPlayerControllerAthena* Controller, const FVector& DeathLocation);
     void RespawnPlaygroundPlayer(AFortPlayerControllerAthena* Controller, const FVector& DeathLocation);
+    // Server: Eliminator's pawn, if it still stands, has its full health and shield.
+    static void RestorePlaygroundEliminator(AController* Eliminator);
 
     // Battle Royale's changes to a dead player's death report, after AFortPlayerControllerZone::PrepareDeathReport
     // filled it (AFortPlayerControllerAthena's override calls it; 1.9.1 and 1.10 strip it).

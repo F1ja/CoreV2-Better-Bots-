@@ -952,6 +952,7 @@
     <ClCompile Include="..\FortniteGame\Source\FortniteGame\Private\UI\AthenaHUDContext.cpp" />
     <ClCompile Include="..\FortniteGame\Source\FortniteGame\Private\UI\FortAsyncAction_ShowPartyDialog.cpp" />
     <ClCompile Include="..\FortniteGame\Source\FortniteGame\Private\UI\FortPartyContext.cpp" />
+    <ClCompile Include="..\FortniteGame\Source\FortniteGame\Private\UI\FrontEnd\FortMissionGenerator.cpp" />
     <ClCompile Include="..\FortniteGame\Source\FortniteGame\Private\UI\FortUITeamInfo.cpp" />
     <ClCompile Include="..\FortniteGame\Source\FortniteGame\Private\Weapons\FortWeapon.cpp" />
     <ClCompile Include="..\ThirdParty\MinHook\src\buffer.c">

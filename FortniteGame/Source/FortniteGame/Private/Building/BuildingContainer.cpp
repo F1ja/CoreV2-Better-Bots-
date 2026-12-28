@@ -171,6 +171,49 @@ static void PickLootDropRounds(UWorld* World, TStructArray<FFortItemEntry>& Loot
     }
 }
 
+// Playground's odds: a Battle Royale chest's or floor loot spot's pick is made with the mode's weapon weights, again until it
+// has a shield item (PlaygroundShieldRolls times at most), and its ammo is multiplied. PickAgain picks into LootDrops, and
+// leaves them alone where it picks nothing. Any other match picks once, as it is.
+template <class FPick>
+static void PickPlaygroundLoot(TStructArray<FFortItemEntry>& LootDrops, bool bFloorLoot, FPick&& PickAgain)
+{
+    if (!AFortGameModeAthena::IsPlayground())
+    {
+        PickAgain();
+        return;
+    }
+    const auto HasShield = [&LootDrops]()
+    {
+        for (int32_t Index = 0; Index < LootDrops.Num(); ++Index)
+        {
+            UFortItemDefinition* const ItemDefinition = LootDrops[Index].ItemDefinition;
+            const FString Name = ItemDefinition ? ItemDefinition->GetName() : FString();
+            // The Shield Potions, the Slurp Juice and the Chug Jug.
+            if (Name.StartsWith(L"Athena_Shield") || Name.StartsWith(L"Athena_PurpleStuff") || Name.StartsWith(L"Athena_SuperMedkit"))
+            {
+                return true;
+            }
+        }
+        return false;
+    };
+    UFortLootPackage::WeaponRarityWeightMults = bFloorLoot ? AFortGameModeAthena::PlaygroundFloorWeaponWeights : AFortGameModeAthena::PlaygroundChestWeaponWeights;
+    for (int32_t Roll = 0; Roll < AFortGameModeAthena::PlaygroundShieldRolls && !HasShield(); ++Roll)
+    {
+        PickAgain();
+    }
+    UFortLootPackage::WeaponRarityWeightMults = nullptr;
+    for (int32_t Index = 0; Index < LootDrops.Num(); ++Index)
+    {
+        FFortItemEntry& Entry = LootDrops[Index];
+        UFortItemDefinition* const ItemDefinition = Entry.ItemDefinition;
+        if (Cast<UFortAmmoItemDefinition>(ItemDefinition))
+        {
+            const int32_t Count = Entry.Count;
+            Entry.Count = FMath::Max(Count, FMath::Min(Count * AFortGameModeAthena::PlaygroundAmmoMultiplier, static_cast<int32_t>(ItemDefinition->GetMaxStackSize())));
+        }
+    }
+}
+
 bool ABuildingContainer::ServerOnAttemptInteract(AFortPawn* InteractingPawn)
 {
 #if WITH_SERVER_CODE
@@ -516,7 +559,25 @@ static void SpawnFloorLootAt(int32_t SpotIndex, UWorld* World, int32_t WorldLeve
     }
 
     TStructArray<FFortItemEntry> LootDrops{};
-    PickLootDropRounds(World, LootDrops, GetLootDropRounds(World), WorldLevel, LootTierKey, nullptr, Spot.Tags);
+    bool bPicked = false;
+    PickPlaygroundLoot(LootDrops, true, [&]()
+    {
+        // The spot's tier is what says weapon or consumable, so another roll picks it again too.
+        if (bPicked)
+        {
+            FName OtherKey;
+            int32_t OtherTier = -1;
+            UFortKismetLibrary::PickLootTierKeyAndLootTierFromTierGroup(OtherKey, OtherTier, Spot.TierGroup, WorldLevel, -1, Spot.Tags);
+            if (!UFortLootTier::ShouldDropLoot(OtherKey, L"ABuildingContainer::PostUpdate"))
+            {
+                return;
+            }
+            LootTierKey = OtherKey;
+            LootDrops.Empty();
+        }
+        bPicked = true;
+        PickLootDropRounds(World, LootDrops, GetLootDropRounds(World), WorldLevel, LootTierKey, nullptr, Spot.Tags);
+    });
     AFortPickup::CombineItemEntries(LootDrops, nullptr);
     const FRotator SpawnRotation(0.0f, 0.0f, 0.0f);
     for (int32_t Index = 0; Index < LootDrops.Num(); ++Index)
@@ -1359,10 +1420,12 @@ bool ABuildingContainer::SpawnLoot(AFortPawn* Looter, uint8_t InPickupSourceType
                 LogAthenaLootLevel(this, LootLevel);
             }
             // A Battle Royale search picks once for each of the match's playlist's loot drop rounds (5.10's Playground: 3).
-            UFortLootPackage::RareWeaponWeightMult = bAthena && AFortGameModeAthena::IsPlayground() ? AFortGameModeAthena::PlaygroundRareWeaponWeight : 1.0f;
-            PickLootDropRounds(World, LootDrops, bAthena ? GetLootDropRounds(World) : 1, LootLevel, ContainerLootTierKey, Looter ? UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(Looter) : nullptr,
-                StaticGameplayTags);
-            UFortLootPackage::RareWeaponWeightMult = 1.0f;
+            PickPlaygroundLoot(LootDrops, false, [&]()
+            {
+                LootDrops.Empty();
+                PickLootDropRounds(World, LootDrops, bAthena ? GetLootDropRounds(World) : 1, LootLevel, ContainerLootTierKey, Looter ? UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(Looter) : nullptr,
+                    StaticGameplayTags);
+            });
 
             AFortPlayerController* LooterController = Looter ? Cast<AFortPlayerController>(reinterpret_cast<UObject*>(static_cast<AController*>(Looter->Controller))) : nullptr;
             ModifyLootDrops(LootDrops, LooterController);

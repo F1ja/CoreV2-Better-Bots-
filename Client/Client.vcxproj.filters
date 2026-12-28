@@ -3164,6 +3164,9 @@
     <ClCompile Include="..\FortniteGame\Source\FortniteGame\Private\UI\FortPartyContext.cpp">
       <Filter>FortniteGame\Source\FortniteGame\Private\UI</Filter>
     </ClCompile>
+    <ClCompile Include="..\FortniteGame\Source\FortniteGame\Private\UI\FrontEnd\FortMissionGenerator.cpp">
+      <Filter>FortniteGame\Source\FortniteGame\Private\UI</Filter>
+    </ClCompile>
     <ClCompile Include="..\FortniteGame\Source\FortniteGame\Private\UI\FortUITeamInfo.cpp">
       <Filter>FortniteGame\Source\FortniteGame\Private\UI</Filter>
     </ClCompile>
