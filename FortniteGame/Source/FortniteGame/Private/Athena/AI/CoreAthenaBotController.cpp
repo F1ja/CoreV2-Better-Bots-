@@ -46,7 +46,9 @@
 #include "Athena/FortPlayerPawnAthena.h"
 #include "Athena/FortPlayerStateAthena.h"
 #include "Athena/Mutators/FortAthenaMutator.h"
+#include "Athena/FortAthenaVehicle.h"
 #include "Athena/Mutators/FortAthenaMutator_Ashton.h"
+#include "Athena/Mutators/FortAthenaMutator_Goose.h"
 #include "Athena/Mutators/FortAthenaMutator_Barrier.h"
 #include "Athena/Mutators/FortAthenaMutator_LoadoutSwap.h"
 #include "Athena/Mutators/FortAthenaMutator_SpecialEvent.h"
@@ -3973,6 +3975,13 @@ void FCoreAthenaBotController::Tick(float Now, float DeltaSeconds)
     case ECoreAthenaBotState::Warmup:
         TickWarmup(Now, DeltaSeconds);
         return;
+    case ECoreAthenaBotState::Flying:
+        if (!bFlightPawn)
+        {
+            BoardPlane(Now);
+            return;
+        }
+        break;
     default:
         break;
     }
@@ -3989,6 +3998,12 @@ void FCoreAthenaBotController::Tick(float Now, float DeltaSeconds)
     if (bDead)
     {
         Manager->RemoveFromAliveBots(this, GetEliminator(Pawn, Now));
+        return;
+    }
+    if (State == ECoreAthenaBotState::Flying)
+    {
+        TickFlying(Now, DeltaSeconds);
+        TakeStormDamage(Now);
         return;
     }
     FollowSpecialEventInvincibility(Pawn);
@@ -4579,6 +4594,482 @@ void FCoreAthenaBotController::JumpOffBus(float Now)
     FallLowestZTime = 0.0f;
     bLeavingVortex = false;
     HeldInAirCount = 0;
+#endif
+}
+
+void FCoreAthenaBotController::BeginFlying(float Now, float Delay)
+{
+#if WITH_SERVER_CODE
+    State = ECoreAthenaBotState::Flying;
+    bFlightPawn = false;
+    bWasSeated = false;
+    FlightPlane = nullptr;
+    FlightWaitStart = Now;
+    NextSeatTime = Now + Delay;
+    UnseatedSince = 0.0f;
+    if (PilotSpeed <= 0.0f)
+    {
+        // A lobby's mix: beginners who fly wide and unsteadily, average ones, a few good ones.
+        const float Roll = FMath::FRand();
+        const bool bBeginner = Roll < 0.35f;
+        const bool bGood = Roll > 0.8f;
+        PilotSpeed = bBeginner ? RandomRange(2000.0f, 2300.0f) : bGood ? RandomRange(2600.0f, 2800.0f) : RandomRange(2300.0f, 2600.0f);
+        PilotTurn = bBeginner ? RandomRange(24.0f, 32.0f) : bGood ? RandomRange(48.0f, 60.0f) : RandomRange(34.0f, 46.0f);
+        PilotStray = bBeginner ? RandomRange(22.0f, 32.0f) : bGood ? RandomRange(3.0f, 7.0f) : RandomRange(9.0f, 16.0f);
+        PilotHeight = RandomRange(4500.0f, 9000.0f);
+        PilotOrbit = RandomRange(0.25f, 0.7f);
+        PilotSide = FMath::FRand() < 0.5f ? -1.0f : 1.0f;
+        PilotPhase = RandomRange(0.0f, 6.2831853f);
+    }
+#endif
+}
+
+#if WITH_SERVER_CODE
+// The seat Pawn has in the plane, else -1. The Stormwing has the pilot's and four on the wings.
+static constexpr int32_t PlaneSeats = 5;
+static int32_t SeatOf(const AFortAthenaVehicle* Plane, const AFortPawn* Pawn)
+{
+    for (int32_t Seat = 0; Plane && Pawn && Seat < PlaneSeats; ++Seat)
+    {
+        if (Plane->GetPawnAtSeat(Seat) == Pawn)
+        {
+            return Seat;
+        }
+    }
+    return -1;
+}
+
+static float AngleDelta(float From, float To)
+{
+    float Delta = FMath::Fmod(To - From, 360.0f);
+    return Delta > 180.0f ? Delta - 360.0f : Delta < -180.0f ? Delta + 360.0f : Delta;
+}
+
+// Best guess: the input's field names, from the 7.x-8.x SDKs as remembered; none was read from 8.51 here. The log lists the
+// build's own fields once, and a name it doesn't have is left out.
+static bool SetInputField(void* Input, const wchar_t* Name, float Value)
+{
+    UProperty* const Property = FReplicatedAthenaVehicleInputState::StaticStruct()->FindPropertyByName(FName(Name));
+    if (!Property)
+    {
+        return false;
+    }
+    if (Property->GetClass()->HasAnyCastFlag(CASTCLASS_UBoolProperty))
+    {
+        static_cast<UBoolProperty*>(Property)->SetPropertyValue_InContainer(Input, Value > 0.0f);
+        return true;
+    }
+    if (Property->GetClass()->HasAnyCastFlag(CASTCLASS_UFloatProperty))
+    {
+        *Property->ContainerPtrToValuePtr<float>(Input) = Value;
+        return true;
+    }
+    return false;
+}
+#endif
+
+bool FCoreAthenaBotController::TakeSeat(AFortAthenaVehicle* Plane, int32_t Seat)
+{
+#if WITH_SERVER_CODE
+    AFortPlayerPawnAthena* const Pawn = GetPawn();
+    if (!Plane || !Pawn)
+    {
+        return false;
+    }
+    const bool bAnswer = Plane->ForceSeatSinglePawn(Pawn, Seat);
+    const int32_t Taken = SeatOf(Plane, Pawn);
+    static int32_t Logged = 0;
+    if (Logged++ < 60)
+    {
+        UE_LOG(LogAthenaBots, Log, TEXT("Air Royale bots: %s asks for seat %d of %s: answer %s, it is in seat %d"), *BotName, Seat, *Plane->GetName(), bAnswer ? L"yes" : L"no", Taken);
+    }
+    return Taken == Seat;
+#else
+    return false;
+#endif
+}
+
+void FCoreAthenaBotController::BoardPlane(float Now)
+{
+#if WITH_SERVER_CODE
+    if (Now < NextSeatTime)
+    {
+        return;
+    }
+    NextSeatTime = Now + 0.5f;
+    AFortGameModeAthena* const GameMode = Manager->GetGameMode();
+    UWorld* const World = GameMode ? GameMode->GetWorld() : nullptr;
+    AFortAthenaMutator_Goose* const Goose = AFortAthenaMutator_Goose::GetCurrent(World);
+    if (!Goose)
+    {
+        return;
+    }
+    if (AFortPlayerStateAthena* const PlayerState = GetPlayerState(); PlayerState && AFortPlayerStateAthena::HasSquadId())
+    {
+        Goose->AddSquad(static_cast<uint8_t>(PlayerState->SquadId));
+    }
+    // The squad's plane: the one a teammate sits in, with a free seat (the pilot's first).
+    AFortAthenaVehicle* Plane = nullptr;
+    AFortAthenaVehicle* Sleeping = nullptr;
+    int32_t Seat = 0;
+    TArray<AFortAthenaVehicle*>& Planes = Goose->SpawnedVehicles;
+    for (int32_t Index = 0; Index < Planes.Num() && !Plane; ++Index)
+    {
+        AFortAthenaVehicle* const Candidate = Planes[Index];
+        if (!Candidate || Candidate->IsPendingKill())
+        {
+            continue;
+        }
+        int32_t Free = -1;
+        bool bOurs = false;
+        bool bEmpty = true;
+        for (int32_t Try = PlaneSeats - 1; Try >= 0; --Try)
+        {
+            const AFortPawn* const Rider = Candidate->GetPawnAtSeat(Try);
+            Free = Rider ? Free : Try;
+            bEmpty = bEmpty && !Rider;
+            bOurs = bOurs || (Rider && Manager->TeamOfPawn(Rider) == Team);
+        }
+        if (bOurs && Free >= 0)
+        {
+            Plane = Candidate;
+            Seat = Free;
+        }
+        else if (bEmpty && !Sleeping && Candidate->IsAsleep())
+        {
+            Sleeping = Candidate;
+        }
+    }
+    const bool bNew = !Plane;
+    if (bNew)
+    {
+        // A player teammate's client loads first: the game then seats them, at the controls, and the bot joins them.
+        if (bOnPlayersTeam && Now - FlightWaitStart < 25.0f)
+        {
+            return;
+        }
+        Plane = Sleeping ? Sleeping : Goose->SpawnPlane();
+        if (!Plane)
+        {
+            return;
+        }
+        // Over the circle (the island's middle before there is one), facing its centre.
+        FVector Center;
+        float Radius = 0.0f;
+        if (!Manager->GetCurrentSafeZone(Center, Radius) || Radius <= 1000.0f)
+        {
+            Center = FVector();
+            Radius = 90000.0f;
+        }
+        const float Angle = 6.2831853f * (static_cast<float>(Team) * 0.61803f + FMath::FRand() * 0.05f);
+        const float Out = FMath::Min(Radius, 90000.0f) * 0.7f;
+        FVector Ground;
+        FVector Sky(Center.X + FMath::Cos(Angle) * Out, Center.Y + FMath::Sin(Angle) * Out, 0.0f);
+        Sky.Z = (Manager->FindGroundNear(Sky, 500.0f, Ground) ? Ground.Z : 0.0f) + PilotHeight + 3000.0f;
+        FlightYaw = Direction2D(Sky, Center).Rotation().Yaw;
+        Plane->SetActorLocationAndRotation(Sky, FRotator(0.0f, FlightYaw, 0.0f), false, true);
+    }
+    const FVector Beside = LocationOf(Plane) + FVector(0.0f, 0.0f, 400.0f);
+    if (!SpawnPawnAt(Beside, FlightYaw, false))
+    {
+        return;
+    }
+    bFlightPawn = true;
+    FlightPlane = Plane;
+    LastKnownPosition = Beside;
+    UE_LOG(LogAthenaBots, Log, TEXT("Air Royale bots: %s (team %d) boards %s %s at (%.0f, %.0f, %.0f)"), *BotName, static_cast<int32_t>(Team), bNew ? L"a new plane," : L"its squad's plane,",
+        *Plane->GetName(), Beside.X, Beside.Y, Beside.Z);
+    TakeSeat(Plane, Seat);
+    NextSeatTime = Now + 0.3f;
+#endif
+}
+
+void FCoreAthenaBotController::TickFlying(float Now, float DeltaSeconds)
+{
+#if WITH_SERVER_CODE
+    AFortPlayerPawnAthena* const Pawn = GetPawn();
+    AFortAthenaVehicle* Plane = FlightPlane.Get();
+    if (Plane && Plane->IsPendingKill())
+    {
+        Plane = nullptr;
+    }
+    const FVector Location = LocationOf(Pawn);
+    LastKnownPosition = Location;
+    int32_t Seat = SeatOf(Plane, Pawn);
+    if (Seat < 0)
+    {
+        if (UnseatedSince <= 0.0f)
+        {
+            UnseatedSince = Now;
+            FlightStart = 0.0f;
+        }
+        if (Plane && Now >= NextSeatTime)
+        {
+            NextSeatTime = Now + 0.5f;
+            for (int32_t Try = 0; Try < PlaneSeats && Seat < 0; ++Try)
+            {
+                if (!Plane->GetPawnAtSeat(Try))
+                {
+                    Seat = TakeSeat(Plane, Try) ? Try : -1;
+                    break;
+                }
+            }
+        }
+        if (Seat < 0)
+        {
+            if (!bWasSeated)
+            {
+                // The build seats no bot: it comes down and plays on foot, as Core's bots did here before.
+                if (Now - UnseatedSince > 3.0f)
+                {
+                    UE_LOG(LogAthenaBots, Warning, TEXT("Air Royale bots: %s never got a seat and comes down on foot"), *BotName);
+                    BeginFreeFalling(Now);
+                }
+                return;
+            }
+            // Out of the plane, the ground is the end of this life: the mode is played in the air.
+            FVector Hit;
+            const TArray<AActor*> Ignored = { reinterpret_cast<AActor*>(Pawn) };
+            if (Now - UnseatedSince > 1.0f
+                && (Now - UnseatedSince > 60.0f || UKismetSystemLibrary::LineTraceSingle(Pawn, Location, Location - FVector(0.0f, 0.0f, 400.0f), 0, false, false, Hit, Ignored)))
+            {
+                UE_LOG(LogAthenaBots, Log, TEXT("Air Royale bots: %s reaches the ground without its plane"), *BotName);
+                Pawn->ForceKill(FGameplayTag(), nullptr, nullptr);
+            }
+            return;
+        }
+    }
+    UnseatedSince = 0.0f;
+    bWasSeated = true;
+    if (Seat > 0)
+    {
+        // Nobody at the controls: the first of the bots on the wings takes them. A player keeps the seat they picked.
+        FlightStart = 0.0f;
+        if (Plane->GetPawnAtSeat(0) || Now < NextSeatTime)
+        {
+            return;
+        }
+        for (int32_t Before = 1; Before < Seat; ++Before)
+        {
+            if (Manager->FindBot(reinterpret_cast<UObject*>(Plane->GetPawnAtSeat(Before))))
+            {
+                return;
+            }
+        }
+        NextSeatTime = Now + 0.5f;
+        if (!TakeSeat(Plane, 0))
+        {
+            // Out of its own seat first: the build may refuse a pawn that has one.
+            Pawn->ServerOnExitVehicle();
+            if (!TakeSeat(Plane, 0))
+            {
+                return;
+            }
+        }
+        UE_LOG(LogAthenaBots, Log, TEXT("Air Royale bots: %s takes the controls of %s"), *BotName, *Plane->GetName());
+    }
+    FlyPlane(Plane, Now, DeltaSeconds);
+#endif
+}
+
+void FCoreAthenaBotController::FlyPlane(AFortAthenaVehicle* Plane, float Now, float DeltaSeconds)
+{
+#if WITH_SERVER_CODE
+    USceneComponent* const Root = Plane->GetRootComponent();
+    UPrimitiveComponent* const Body = Root && Root->IsA(UPrimitiveComponent::StaticClass()) ? static_cast<UPrimitiveComponent*>(Root) : nullptr;
+    const FVector Position = LocationOf(Plane);
+    const FRotator Attitude = Plane->GetTransform().Rotation.Rotator();
+    const FVector Velocity = Body ? Body->GetPhysicsLinearVelocity() : Plane->GetVelocity();
+    // Two pilots whose plane didn't follow the input, and none whose plane did: the build doesn't fly it, and the next ones
+    // don't lose their first seconds finding out.
+    static int32_t InputFailures = 0;
+    static int32_t InputSuccesses = 0;
+    if (FlightStart <= 0.0f)
+    {
+        FlightStart = Now;
+        FlightYaw = Attitude.Yaw;
+        FlightPitch = 0.0f;
+        FlightRoll = 0.0f;
+        FlightBadTime = 0.0f;
+        FlightStuckTime = 0.0f;
+        FlightLastPosition = Position;
+        NextFlightTrace = 0.0f;
+        FlightMode = InputFailures >= 2 && InputSuccesses == 0 ? EFlightMode::Velocity : EFlightMode::Input;
+        // Under way, as the plane a player is put in; it also wakes a sleeping one.
+        if (Body && Velocity.Size() < 500.0f)
+        {
+            Body->SetPhysicsLinearVelocity(FRotator(0.0f, FlightYaw, 0.0f).Vector() * PilotSpeed);
+        }
+        static bool bLoggedInput = false;
+        if (!bLoggedInput && FReplicatedAthenaVehicleInputState::StaticStruct())
+        {
+            bLoggedInput = true;
+            FString Fields;
+            for (TFieldIterator<UProperty> It(FReplicatedAthenaVehicleInputState::StaticStruct()); It; ++It)
+            {
+                Fields += FString::Printf(L" %s (%s, +0x%X)", *It->GetName(), *It->GetCPPType(), It->GetOffset_ForInternal());
+            }
+            UE_LOG(LogAthenaBots, Log, TEXT("Air Royale bots: %s's input is 0x%X bytes:%s"), *Plane->GetClass()->GetName(), FReplicatedAthenaVehicleInputState::StaticStruct()->GetPropertiesSize(), *Fields);
+        }
+    }
+
+    // The ground under the plane and ahead of it, and whatever stands in its way.
+    const FVector Heading = Velocity.Size() > 300.0f ? Velocity * (1.0f / Velocity.Size()) : FRotator(FlightPitch, FlightYaw, 0.0f).Vector();
+    if (Now >= NextFlightTrace)
+    {
+        NextFlightTrace = Now + 0.25f;
+        TArray<AActor*> Ignored;
+        Ignored.Add(reinterpret_cast<AActor*>(Plane));
+        for (int32_t Seat = 0; Seat < PlaneSeats; ++Seat)
+        {
+            if (AFortPawn* const Rider = Plane->GetPawnAtSeat(Seat))
+            {
+                Ignored.Add(reinterpret_cast<AActor*>(Rider));
+            }
+        }
+        bool bGround = false;
+        float Highest = 0.0f;
+        for (const float Ahead : { 0.0f, 3500.0f, 7000.0f })
+        {
+            const FVector Over(Position.X + Heading.X * Ahead, Position.Y + Heading.Y * Ahead, Position.Z + (Ahead > 0.0f ? 4000.0f : 0.0f));
+            FVector Hit;
+            if (UKismetSystemLibrary::LineTraceSingle(Plane, Over, FVector(Over.X, Over.Y, -5000.0f), 0, false, false, Hit, Ignored))
+            {
+                Highest = bGround ? FMath::Max(Highest, Hit.Z) : Hit.Z;
+                bGround = true;
+            }
+        }
+        FlightGround = bGround ? Highest : 0.0f;
+        FVector Hit;
+        bFlightObstacle = UKismetSystemLibrary::LineTraceSingle(Plane, Position, Position + Heading * 6000.0f, 0, false, false, Hit, Ignored);
+    }
+
+    // Where to: around the circle, inside it. The mode's ceiling comes down with the storm, and the bot with it.
+    FVector Center;
+    float Radius = 0.0f;
+    const bool bZone = Manager->GetCurrentSafeZone(Center, Radius) && Radius > 0.0f;
+    if (!bZone)
+    {
+        Center = FVector();
+        Radius = 90000.0f;
+    }
+    Radius = FMath::Min(Radius, 90000.0f);
+    const FVector Outward = Direction2D(Center, Position);
+    const float Distance = Dist2D(Center, Position);
+    const float Orbit = FMath::Max(Radius * PilotOrbit, 3500.0f);
+    const float Off = FMath::Clamp((Distance - Orbit) / FMath::Max(Orbit * 0.5f, 3000.0f), -1.0f, 1.0f);
+    const float Along = PilotSide * (Distance > Radius * 0.9f && Off >= 1.0f ? 0.0f : 1.0f - 0.8f * FMath::Abs(Off));
+    const FVector Course(-Outward.Y * Along - Outward.X * Off, Outward.X * Along - Outward.Y * Off, 0.0f);
+    float WantedYaw = Course.Size() > 0.01f ? Course.Rotation().Yaw : FlightYaw;
+    if (Distance < Radius * 0.9f)
+    {
+        WantedYaw += PilotStray * FMath::Sin(Now * 0.35f + PilotPhase);
+    }
+    const AFortGameModeAthena* const GameMode = Manager->GetGameMode();
+    const float Phase = bZone && GameMode ? static_cast<float>(FMath::Clamp(static_cast<int32_t>(GameMode->SafeZonePhase), 0, 6)) : 0.0f;
+    const float Height = PilotHeight * (1.0f - 0.08f * Phase) + 500.0f * FMath::Sin(Now * 0.21f + PilotPhase);
+    const float Climb = FlightGround + Height - Position.Z;
+    const float WantedPitch = bFlightObstacle ? 40.0f : FMath::Clamp(Climb / 2500.0f, -0.6f, 1.0f) * 30.0f;
+
+    // The driver's input: throttle, steering, and the look, which is what points a Stormwing.
+    const float Steer = FMath::Clamp(AngleDelta(Heading.Rotation().Yaw, WantedYaw) / 35.0f, -1.0f, 1.0f);
+    if (FReplicatedAthenaVehicleInputState::StaticStruct())
+    {
+        void* const Input = &Plane->GetMember_ReplicatedInputParams();
+        SetInputField(Input, L"ForwardAlpha", 1.0f);
+        SetInputField(Input, L"RightAlpha", Steer);
+        SetInputField(Input, L"PitchAlpha", FMath::Clamp(WantedPitch / 30.0f, -1.0f, 1.0f));
+        SetInputField(Input, L"bIsBraking", 0.0f);
+    }
+    if (AAIController* const AIController = Controller.Get())
+    {
+        AIController->SetControlRotation(FRotator(WantedPitch, WantedYaw, 0.0f));
+    }
+
+    if (FlightMode == EFlightMode::Input)
+    {
+        const float Error = FMath::Abs(AngleDelta(Heading.Rotation().Yaw, WantedYaw));
+        const bool bBad = Velocity.Size() < 900.0f || Error > 70.0f || (Climb > 1500.0f && Velocity.Z < -300.0f);
+        const bool bCrashing = Position.Z < FlightGround + 1800.0f && Velocity.Z < -200.0f;
+        FlightBadTime = Now - FlightStart < 2.0f ? 0.0f : bBad ? FlightBadTime + DeltaSeconds : FMath::Max(FlightBadTime - DeltaSeconds, 0.0f);
+        if (FlightBadTime > 4.0f || bCrashing)
+        {
+            InputFailures += FlightBadTime > 4.0f ? 1 : 0;
+            UE_LOG(LogAthenaBots, Log, TEXT("Air Royale bots: %s's plane doesn't follow the controls (%.0f cm/s, %.0f degrees off its course, %.0f to climb at %.0f cm/s%s): its velocity is set from here on"), *BotName,
+                Velocity.Size(), Error, Climb, Velocity.Z, bCrashing ? L", about to crash" : L"");
+            FlightMode = EFlightMode::Velocity;
+        }
+        else if (Now - FlightStart > 25.0f && Now - FlightStart - DeltaSeconds <= 25.0f)
+        {
+            ++InputSuccesses;
+            UE_LOG(LogAthenaBots, Log, TEXT("Air Royale bots: %s has flown 25 s by the controls alone"), *BotName);
+        }
+        FlightYaw = Heading.Rotation().Yaw;
+        FlightPitch = Heading.Rotation().Pitch;
+        FlightRoll = Attitude.Roll;
+    }
+    if (FlightMode != EFlightMode::Input)
+    {
+        const float YawRate = FMath::Clamp(AngleDelta(FlightYaw, WantedYaw) * 1.2f, -PilotTurn, PilotTurn);
+        const float PitchRate = FMath::Clamp((WantedPitch - FlightPitch) * 1.5f, -45.0f, 45.0f);
+        const float WantedRoll = YawRate / PilotTurn * 40.0f;
+        FlightYaw = AngleDelta(0.0f, FlightYaw + YawRate * DeltaSeconds);
+        FlightPitch += PitchRate * DeltaSeconds;
+        FlightRoll += (WantedRoll - FlightRoll) * FMath::Min(2.0f * DeltaSeconds, 1.0f);
+        const FRotator Wanted(FlightPitch, FlightYaw, FlightRoll);
+        const FVector Forward = Wanted.Vector();
+        // The plane moved a quarter of what it should have for two seconds: its body doesn't take velocities, or it is
+        // against something. Placed on its way for a moment, upwards.
+        const float Moved = (Position - FlightLastPosition).Size();
+        FlightStuckTime = Moved < PilotSpeed * DeltaSeconds * 0.25f ? FlightStuckTime + DeltaSeconds : 0.0f;
+        if (FlightMode == EFlightMode::Velocity && FlightStuckTime > 2.0f)
+        {
+            FlightMode = EFlightMode::Placed;
+            FlightPlacedUntil = Now + 3.0f;
+            FlightStuckTime = 0.0f;
+            FlightPitch = 35.0f;
+            static int32_t Logged = 0;
+            if (Logged++ < 40)
+            {
+                UE_LOG(LogAthenaBots, Log, TEXT("Air Royale bots: %s's plane is held at (%.0f, %.0f, %.0f) (body %s, %.0f cm/s): it is placed for 3 s"), *BotName, Position.X, Position.Y, Position.Z,
+                    Body ? *Body->GetName() : L"none", Velocity.Size());
+            }
+        }
+        else if (FlightMode == EFlightMode::Placed && Now >= FlightPlacedUntil)
+        {
+            FlightMode = EFlightMode::Velocity;
+            FlightStuckTime = 0.0f;
+        }
+        if (FlightMode == EFlightMode::Placed)
+        {
+            Plane->SetActorLocationAndRotation(Position + Forward * (PilotSpeed * DeltaSeconds), Wanted, false, true);
+        }
+        if (Body)
+        {
+            Body->SetPhysicsLinearVelocity(Forward * PilotSpeed);
+            // The turn from the body's attitude to the wanted one: yaw about the world's up, pitch and roll about the
+            // plane's own axes (UE's pitch and roll turn against theirs).
+            constexpr float Radians = 3.1415926535897932f / 180.0f;
+            const float TurnYaw = FMath::Clamp(AngleDelta(Attitude.Yaw, FlightYaw) * 4.0f, -180.0f, 180.0f) * Radians;
+            const float TurnPitch = FMath::Clamp(AngleDelta(Attitude.Pitch, FlightPitch) * 4.0f, -180.0f, 180.0f) * Radians;
+            const float TurnRoll = FMath::Clamp(AngleDelta(Attitude.Roll, FlightRoll) * 4.0f, -180.0f, 180.0f) * Radians;
+            const FVector Right = FRotator(0.0f, Attitude.Yaw + 90.0f, 0.0f).Vector();
+            Body->SetPhysicsAngularVelocityInRadians(FVector(0.0f, 0.0f, TurnYaw) - Right * TurnPitch - Attitude.Vector() * TurnRoll);
+        }
+    }
+    FlightLastPosition = Position;
+
+    if (Now >= NextFlightLog)
+    {
+        NextFlightLog = Now + 10.0f;
+        static int32_t Logged = 0;
+        if (Logged++ < 200)
+        {
+            UE_LOG(LogAthenaBots, Log, TEXT("Air Royale bots: %s flies %s at (%.0f, %.0f, %.0f), %.0f m over the ground, %.0f km/h, %.0f m from the centre of %s of %.0f m, by %s, plane health %.0f"), *BotName,
+                *Plane->GetName(), Position.X, Position.Y, Position.Z, (Position.Z - FlightGround) / 100.0f, Velocity.Size() * 0.036f, Distance / 100.0f, bZone ? L"the circle" : L"the island (no circle yet)",
+                Radius / 100.0f, FlightMode == EFlightMode::Input ? L"the controls" : FlightMode == EFlightMode::Velocity ? L"its velocity" : L"its position", Plane->GetHealth());
+        }
+    }
 #endif
 }
 
@@ -21459,6 +21950,12 @@ void FCoreAthenaBotController::OnPossesedPawnDied(AFortPlayerStateAthena* Killer
             }
         }
         DropItemsOnDeathBeforeRespawning();
+        // Air Royale: the squad loses a plane, after the respawn is decided, as for a player (the mutator's OnPawnDied,
+        // bound by the seating a bot doesn't go through; and the dead bot's pawn no longer has its PlayerState then).
+        if (AFortAthenaMutator_Goose* const Goose = AFortPlayerStateAthena::HasSquadId() ? AFortAthenaMutator_Goose::GetCurrent(World) : nullptr)
+        {
+            Goose->TakePlane(static_cast<uint8_t>(PlayerState->SquadId), BotName);
+        }
         // A player waits the playlist's RespawnTime (AFortGameStateAthena's 7.40 0xFFFF8009E1171340, 10.40 0xFFFF800893BCE050:
         // its value at level 0, which none of these builds' mutators but Air Royale's overrides).
         AFortGameStateAthena* const GameState = Cast<AFortGameStateAthena>(reinterpret_cast<UObject*>(World->GetGameState()));
@@ -21652,7 +22149,9 @@ void FCoreAthenaBotController::RespawnPlayerAfterDeath(float Now)
     LastHealthShield = -1.0f;
     LastHurtTime = -100.0f;
     bDiving = false;
-    if (!SpawnPawnAt(Start, RandomRange(0.0f, 360.0f), true))
+    // Air Royale's come back in a plane, with their pawn (BoardPlane).
+    const bool bFlies = AFortAthenaMutator_Goose::GetCurrent(World) != nullptr;
+    if (!bFlies && !SpawnPawnAt(Start, RandomRange(0.0f, 360.0f), true))
     {
         RespawnTime = Now + 1.0f;
         RespawnFallbackTime = RespawnTime;
@@ -21691,6 +22190,11 @@ void FCoreAthenaBotController::RespawnPlayerAfterDeath(float Now)
             DeathInfo.bInitialized = false;
         }
         PlayerState->ForceNetUpdate();
+    }
+    if (bFlies)
+    {
+        BeginFlying(Now, 0.0f);
+        return;
     }
     State = ECoreAthenaBotState::Skydiving;
     LandedTime = 0.0f;

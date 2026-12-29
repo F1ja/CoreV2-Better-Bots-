@@ -11,6 +11,8 @@
 #include "Athena/AthenaBigBaseWall.h"
 #include "Athena/AthenaCapturePoint.h"
 #include "Athena/FortAthenaAircraft.h"
+#include "Athena/FortAthenaVehicle.h"
+#include "Athena/Mutators/FortAthenaMutator_Goose.h"
 #include "Athena/FortGameModeAthena.h"
 #include "Athena/FortGameStateAthena.h"
 #include "Athena/FortPlayerControllerAthena.h"
@@ -2940,7 +2942,14 @@ void FCoreAthenaBotManager::OnAircraftPhaseStarted(float Now)
     DropStartTime = DropStart;
     DropEndTime = DropEnd;
     CurrentAircraft = FWeakObjectPtr(reinterpret_cast<UObject*>(Aircraft));
-    if (!Aircraft)
+    // Air Royale has no bus: the bots go to its planes, which need the build's own seating.
+    const bool bPlanes = !Aircraft && Athena && AFortAthenaMutator_Goose::GetCurrent(Athena->GetWorld()) && AFortAthenaVehicle::HasForceSeatSinglePawn() && AFortAthenaVehicle::HasGetPawnAtSeat();
+    int32_t NumFlying = 0;
+    if (bPlanes)
+    {
+        UE_LOG(LogAthenaBots, Log, TEXT("Air Royale bots: no bus, the bots go to the planes"));
+    }
+    else if (!Aircraft)
     {
         UE_LOG(LogAthenaBots, Warning, TEXT("Battle Royale bots: no aircraft found, the bots drop from where they are"));
     }
@@ -2953,6 +2962,11 @@ void FCoreAthenaBotManager::OnAircraftPhaseStarted(float Now)
             // A bot on a player's team waits for its player (UpdatePlayerTeamBots), else goes at the drop zone's end.
             const float T = Bot->IsOnPlayersTeam() && HasAlivePlayerOnTeam(Athena, Bot->GetTeam(), HasSquadsInTeams() ? Bot->GetSquad() : 0) ? 1.0f : FMath::Pow(FMath::FRand(), 1.4f);
             Bot->EnterAircraft(AircraftOfTeam(GameState, Bot->GetTeam(), Aircraft), DropStart + 1.0f + (DropEnd - DropStart - 3.0f) * T, DropEnd - 1.0f);
+            if (bPlanes)
+            {
+                // One after the other: their pawns and planes aren't all spawned in one frame.
+                Bot->BeginFlying(Now, 1.0f + 0.1f * static_cast<float>(NumFlying++));
+            }
         }
     }
     BotsAtStart = GetAliveBotCount();

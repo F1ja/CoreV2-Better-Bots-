@@ -13,6 +13,7 @@
 class AFortAthenaVehicle;
 class AFortPlayerPawnAthena;
 class UClass;
+class UWorld;
 struct FGoosePickupSpawnInfo;
 
 // One squad's planes (SquadInfoArray's items): its players, and how many planes it has left. The game's
@@ -74,6 +75,8 @@ public:
     DefineUProperty(UClass*, VehicleClass)
     DefineUProperty(TArray<AFortAthenaVehicle*>, SpawnedVehicles)
     DefineUStructProperty(FPlaneSquadInfoArray, SquadInfoArray)
+    // Not every build with the mutator was looked at for it.
+    DefineUStructProperty(FScalableFloat, NumberOfPlanesPerSquad)
     static bool HasPlaneSpawning()
     {
         // 8.40's shape: OnVehicleStolen(uint8 OldID, uint8 NewID), as the vehicle's OnVehicleSquadChanged sends it. 7.30 to
@@ -87,6 +90,14 @@ public:
     // to OnVehicleDied and OnVehicleStolen, in SpawnedVehicles. SeatPlayer teleports it into the sky when it seats a
     // squad in it.
     AFortAthenaVehicle* SpawnPlane();
+
+    // Core's, for its bots. The match's mutator, null in every other mode.
+    static AFortAthenaMutator_Goose* GetCurrent(UWorld* World);
+    // The game mode's tick makes the squads' entries from the player controllers, which a bot's isn't: a squad of bots had
+    // none, so no planes and no respawn.
+    void AddSquad(uint8_t SquadId);
+    // One of the squad's planes is gone.
+    void TakePlane(uint8_t SquadId, const FString& Who);
 
     // From 8.40: SpawnPlane at the build's four calls to the stripped body (OnPlaylistLoaded, SeatPlayer,
     // OnVehicleDied, OnVehicleStolen), and the pickup timer's stripped spawn (AAthenaGoosePickup::SpawnGoosePickup).

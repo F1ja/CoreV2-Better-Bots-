@@ -82,6 +82,47 @@ AFortAthenaVehicle* AFortAthenaMutator_Goose::SpawnPlane()
 #endif
 }
 
+AFortAthenaMutator_Goose* AFortAthenaMutator_Goose::GetCurrent(UWorld* World)
+{
+    AFortGameStateAthena* GameState = World && StaticClass() && HasPlaneSpawning() ? Cast<AFortGameStateAthena>(reinterpret_cast<UObject*>(World->GetGameState())) : nullptr;
+    const TArray<UObject*>* Mutators = GameState ? GameState->GetGameplayMutatorList() : nullptr;
+    for (int32_t Index = 0; Mutators && Index < Mutators->Num(); ++Index)
+    {
+        if (AFortAthenaMutator_Goose* Goose = Cast<AFortAthenaMutator_Goose>((*Mutators)[Index]))
+        {
+            return Goose;
+        }
+    }
+    return nullptr;
+}
+
+void AFortAthenaMutator_Goose::AddSquad(uint8_t SquadId)
+{
+#if WITH_SERVER_CODE
+    if (!SquadId || !FPlaneSquadInfo::StaticStruct() || !Member_SquadInfoArray.IsAvailable())
+    {
+        return;
+    }
+    FPlaneSquadInfoArray& Squads = SquadInfoArray;
+    TStructArray<FPlaneSquadInfo>& SquadData = Squads.SquadData;
+    for (int32_t Index = 0; Index < SquadData.Num(); ++Index)
+    {
+        if (static_cast<uint8_t>(SquadData[Index].SquadId) == SquadId)
+        {
+            return;
+        }
+    }
+    // Three where the setting can't be read (the mode's announced number).
+    const int32_t Planes = Member_NumberOfPlanesPerSquad.IsAvailable() ? static_cast<int32_t>(NumberOfPlanesPerSquad.GetValueAtLevel(0.0f)) : 0;
+    FPlaneSquadInfo& Squad = SquadData.AddDefaulted();
+    Squad.SquadId = SquadId;
+    Squad.PlanesRemaining = Planes > 0 ? Planes : 3;
+    Squads.MarkItemDirty(Squad);
+    ForceNetUpdate();
+    UE_LOG(LogGooseMutator, Log, TEXT("AddSquad: squad %d of bots has %d planes"), static_cast<int32_t>(SquadId), static_cast<int32_t>(Squad.PlanesRemaining));
+#endif
+}
+
 AFortAthenaVehicle* AFortAthenaMutator_Goose::SpawnPlaneCall(AFortAthenaMutator_Goose* This)
 {
     return This ? This->SpawnPlane() : nullptr;
@@ -132,6 +173,13 @@ void AFortAthenaMutator_Goose::OnPawnDied(AFortPlayerPawnAthena* PlayerPawn)
     {
         return;
     }
+    TakePlane(SquadId, PlayerPawn->GetName());
+#endif
+}
+
+void AFortAthenaMutator_Goose::TakePlane(uint8_t SquadId, const FString& Who)
+{
+#if WITH_SERVER_CODE
     FPlaneSquadInfoArray& Squads = SquadInfoArray;
     TStructArray<FPlaneSquadInfo>& SquadData = Squads.SquadData;
     for (int32_t Index = 0; Index < SquadData.Num(); ++Index)
@@ -147,7 +195,7 @@ void AFortAthenaMutator_Goose::OnPawnDied(AFortPlayerPawnAthena* PlayerPawn)
             Squads.MarkItemDirty(Squad);
             ForceNetUpdate();
         }
-        UE_LOG(LogGooseMutator, Log, TEXT("OnPawnDied: %s of squad %d died, %d planes left"), *PlayerPawn->GetName(), static_cast<int32_t>(SquadId), static_cast<int32_t>(Squad.PlanesRemaining));
+        UE_LOG(LogGooseMutator, Log, TEXT("OnPawnDied: %s of squad %d died, %d planes left"), *Who, static_cast<int32_t>(SquadId), static_cast<int32_t>(Squad.PlanesRemaining));
         return;
     }
 #endif

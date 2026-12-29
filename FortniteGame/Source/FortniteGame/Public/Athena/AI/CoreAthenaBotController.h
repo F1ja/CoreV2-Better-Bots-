@@ -24,6 +24,7 @@ class AFortAthenaSupplyDrop;
 class ABuildingSMActor;
 class ABuildingWall;
 class AFortAthenaAircraft;
+class AFortAthenaVehicle;
 class AFortGameModeAthena;
 class AFortInventory;
 class AFortPawn;
@@ -405,6 +406,8 @@ enum class ECoreAthenaBotState : uint8_t
     Skydiving,
     Landed,
     Dead,
+    // Air Royale: in one of its planes, or waiting for one.
+    Flying,
 };
 
 // The kind of gun, which decides the range a bot uses it at (from the weapon definition's name: WID_Shotgun_*,
@@ -613,6 +616,9 @@ public:
     bool SpawnPawnAt(const FVector& Location, float Yaw, bool bSkydive);
     // The bus has left: the warmup pawn goes, the bot rides the aircraft until its jump.
     void EnterAircraft(AFortAthenaAircraft* InAircraft, float JumpTime, float LatestJumpTime);
+    // Air Royale, which has no bus: the bot waits for its squad's plane from here on (after EnterAircraft, and after a
+    // death), Delay seconds at least.
+    void BeginFlying(float Now, float Delay);
     // The aircraft the bot rides: its team's where the match has one per team (50v50), else the only one.
     AActor* GetAircraft() const { return reinterpret_cast<AActor*>(BoardedAircraft.Get()); }
     // Leaves the match (a surplus bot, or the match ending): its pawn and controller are destroyed.
@@ -803,6 +809,12 @@ private:
 
     // 21.40's UFortAthenaAIBotEvaluator_JumpOffBus / _FreeFalling.
     void JumpOffBus(float Now);
+    // Air Royale (Flying). BoardPlane finds the squad's plane, or puts a new one in the sky, and brings the bot into it;
+    // TickFlying keeps the bot in its seat and takes the controls when nobody has them; FlyPlane steers.
+    void BoardPlane(float Now);
+    bool TakeSeat(AFortAthenaVehicle* Plane, int32_t Seat);
+    void TickFlying(float Now, float DeltaSeconds);
+    void FlyPlane(AFortAthenaVehicle* Plane, float Now, float DeltaSeconds);
     void FreeFalling(float Now);
     // The game put the bot's pawn in a skydive from the ground (a rift's): FreeFalling takes it down.
     void BeginFreeFalling(float Now);
@@ -1633,6 +1645,44 @@ private:
     float DamageTaken = 0.0f;
 
     FWeakObjectPtr BoardedAircraft;
+
+    // Air Royale. How the plane is moved: by the driver's input, which the server's own simulation of the plane reads; by
+    // the velocities of its body, once the plane didn't follow the input; and by its position, for a moment, once its body
+    // didn't follow those.
+    enum class EFlightMode : uint8_t
+    {
+        Input,
+        Velocity,
+        Placed,
+    };
+    TWeakObjectPtr<AFortAthenaVehicle> FlightPlane;
+    EFlightMode FlightMode = EFlightMode::Input;
+    bool bFlightPawn = false;
+    bool bWasSeated = false;
+    float FlightWaitStart = 0.0f;
+    float NextSeatTime = 0.0f;
+    float UnseatedSince = 0.0f;
+    float FlightStart = 0.0f;
+    float NextFlightTrace = 0.0f;
+    float NextFlightLog = 0.0f;
+    float FlightBadTime = 0.0f;
+    float FlightStuckTime = 0.0f;
+    float FlightPlacedUntil = 0.0f;
+    float FlightGround = 0.0f;
+    bool bFlightObstacle = false;
+    float FlightYaw = 0.0f;
+    float FlightPitch = 0.0f;
+    float FlightRoll = 0.0f;
+    FVector FlightLastPosition;
+    // The pilot it is, drawn once: its speed (cm/s), how fast it turns (degrees a second), how far its heading strays
+    // (degrees), how high it likes to fly over the ground, and its circle (a part of the zone's radius, and its side).
+    float PilotSpeed = 0.0f;
+    float PilotTurn = 0.0f;
+    float PilotStray = 0.0f;
+    float PilotHeight = 0.0f;
+    float PilotOrbit = 0.0f;
+    float PilotSide = 1.0f;
+    float PilotPhase = 0.0f;
 
     // Timers (world seconds).
     float JumpTime = 0.0f;
