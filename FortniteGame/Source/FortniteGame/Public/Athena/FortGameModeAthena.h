@@ -447,20 +447,20 @@ public:
     // Core's Lategame on 1.11, which has no such mode either: with -CorePlayground, a match of the Blitz queue
     // (LategamePlaylistId; 2.4.2's, 1.11 has no mode for it), and with -CorePlayground=Lategame any match. Up to
     // LategameMaxPlayers, everyone against everyone, with one life. The bus only crosses a small zone picked at random where
-    // there are chests, the storm closes on it at once, and everyone leaves the bus with a full loadout of their own
+    // there are chests, the storm is closed on it before anyone jumps, and everyone leaves the bus with a full loadout of their own
     // (PickLategameLoadout) and LategameShield.
     static bool IsLategame();
     static constexpr int32_t LategamePlaylistId = 19;
     static constexpr int32_t LategameMaxPlayers = 25;
     static constexpr float LategameShield = 100.0f;
-    // The circles: the first closes on the zone as the bus is through, the last on nothing.
+    // The circles: the first is the zone, closed from the bus on, the last closes on nothing.
     struct FLategameCircle
     {
         float WaitTime;
         float ShrinkTime;
         float Radius;
     };
-    static constexpr FLategameCircle LategameCircles[] = { { 1.0f, 15.0f, 24000.0f }, { 60.0f, 40.0f, 14000.0f }, { 45.0f, 40.0f, 8000.0f }, { 35.0f, 35.0f, 4500.0f },
+    static constexpr FLategameCircle LategameCircles[] = { { 1.0f, 1.0f, 24000.0f }, { 60.0f, 40.0f, 14000.0f }, { 45.0f, 40.0f, 8000.0f }, { 35.0f, 35.0f, 4500.0f },
         { 25.0f, 30.0f, 2500.0f }, { 20.0f, 25.0f, 1200.0f }, { 15.0f, 25.0f, 0.0f } };
     // The bus: its speed, how long it flies before the doors open, and how far either side of the zone's centre they are.
     static constexpr float LategameBusSpeed = 2500.0f;

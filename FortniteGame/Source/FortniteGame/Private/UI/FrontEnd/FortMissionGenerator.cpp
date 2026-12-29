@@ -69,24 +69,24 @@ static void SetTileTexts(const FModeTile& ModeTile, UObject* Tile)
     }
 }
 
-// The queue's own switch, which 1.11's config may leave off. The backend's region state (its admin panel's Shooting Test #1
+// A queue's own switch, which 1.11's config may leave off for the modes'. The backend's region state (its admin panel's Shooting Test #1
 // and Blitz) has to have it on as well.
-static void EnableQueue(const FModeTile& ModeTile)
+static void SetQueueSwitch(const FModeTile& ModeTile, const wchar_t* Switch, bool bOn)
 {
     for (TObjectIterator<UFortGameInstance> It; It; ++It)
     {
         UObject* const GameInstance = reinterpret_cast<UObject*>(*It);
         for (TFieldIterator<UBoolProperty> Property(GameInstance->GetClass()); Property; ++Property)
         {
-            if (Property->GetName().Equals(ModeTile.QueueSwitch))
+            if (Property->GetName().Equals(Switch))
             {
-                Log::Info(L"{} tile: {} was {}, now on", ModeTile.Mode, ModeTile.QueueSwitch, Property->GetPropertyValue_InContainer(GameInstance) ? L"on" : L"off");
-                Property->SetPropertyValue_InContainer(GameInstance, true);
+                Log::Info(L"{} tile: {} was {}, now {}", ModeTile.Mode, Switch, Property->GetPropertyValue_InContainer(GameInstance) ? L"on" : L"off", bOn ? L"on" : L"off");
+                Property->SetPropertyValue_InContainer(GameInstance, bOn);
                 return;
             }
         }
     }
-    Log::Error(L"{} tile: the game instance has no {}", ModeTile.Mode, ModeTile.QueueSwitch);
+    Log::Error(L"{} tile: the game instance has no {}", ModeTile.Mode, Switch);
 }
 
 // The default object of the class (or the object) the matchmaking widget's class has in its Name. Found also gets every
@@ -155,6 +155,87 @@ static UObject* FindNamedMissionGen(const wchar_t* Name, std::wstring& Found)
     return Result;
 }
 
+// Another queue's tile may show the same generator (1.11's Speedy Storm said "Terrain de jeu" too, best guess why): ModeTile
+// gets one no queue shows, if one is loaded, or else the other queues' tiles go, which would only pass for the mode's.
+static UObject* SeparateTile(const FModeTile& ModeTile, UObject* Tile)
+{
+    const FName PropertyFName(ModeTile.MissionGen, FNAME_Find);
+    if (PropertyFName.IsNone())
+    {
+        return Tile;
+    }
+    const auto GeneratorOf = [](UObjectProperty* Property, UObject* Container) -> UObject*
+    {
+        UObject* const Value = Property->GetObjectPropertyValue(Property->ContainerPtrToValuePtr<void>(Container));
+        UClass* const ValueClass = Cast<UClass>(Value);
+        return ValueClass ? ValueClass->GetDefaultObject(false) : Value;
+    };
+    for (TObjectIterator<UClass> It(static_cast<EObjectFlags>(0)); It; ++It)
+    {
+        UClass* const Class = *It;
+        UObjectProperty* const Own = Cast<UObjectProperty>(Class->FindPropertyByName(PropertyFName));
+        UObject* const Default = Own ? Class->GetDefaultObject(false) : nullptr;
+        if (!Default || GeneratorOf(Own, Default) != Tile)
+        {
+            continue;
+        }
+        std::vector<UObject*> Shown;
+        std::vector<std::wstring> Sharing;
+        for (TFieldIterator<UObjectProperty> Property(Class); Property; ++Property)
+        {
+            const std::wstring Name = Property->GetName().ToStdString();
+            if (*Property == Own || !Property->GetName().EndsWith(AnyMissionGenEnd))
+            {
+                continue;
+            }
+            UObject* const Other = GeneratorOf(*Property, Default);
+            Shown.push_back(Other);
+            if (Other == Tile)
+            {
+                Sharing.push_back(Name);
+            }
+        }
+        if (Sharing.empty())
+        {
+            return Tile;
+        }
+        const bool bClassValue = Cast<UClass>(Own->GetObjectPropertyValue(Own->ContainerPtrToValuePtr<void>(Default))) != nullptr;
+        for (TObjectIterator<UFortMissionGenerator> Spare(static_cast<EObjectFlags>(0)); Spare && bClassValue; ++Spare)
+        {
+            UObject* const Generator = *Spare;
+            if (!Generator->HasAnyFlags(RF_ClassDefaultObject) || !Generator->GetClass()->GetName().StartsWith(AnyEventTileName) || Generator == Tile
+                || std::find(Shown.begin(), Shown.end(), Generator) != Shown.end())
+            {
+                continue;
+            }
+            // The class's value for the widgets to come, and those there are.
+            for (TObjectIterator<UObject> Widget(static_cast<EObjectFlags>(0)); Widget; ++Widget)
+            {
+                if (Widget->IsA(Class))
+                {
+                    Own->SetObjectPropertyValue(Own->ContainerPtrToValuePtr<void>(*Widget), Generator->GetClass());
+                }
+            }
+            Log::Info(L"{} tile: {} is also {}'s, so its queue shows {}", ModeTile.Mode, Tile->GetName().ToStdString(), Sharing.front(), Generator->GetName().ToStdString());
+            return Generator;
+        }
+        for (const std::wstring& Name : Sharing)
+        {
+            // Event<N>MissionGen's queue is bBattleRoyaleEvent<N>QueueEnabled's; Core's other mode keeps its own.
+            const std::wstring Queue = Name.substr(0, Name.size() - std::wstring_view(AnyMissionGenEnd).size());
+            const bool bMode = std::any_of(std::begin(ModeTiles), std::end(ModeTiles), [&Name](const FModeTile& Other) { return Name == Other.MissionGen; });
+            if (!bMode && Queue.starts_with(L"Event"))
+            {
+                const std::wstring Switch = L"bBattleRoyale" + Queue + L"QueueEnabled";
+                Log::Info(L"{} tile: {} is also {}'s and no other is loaded, so that queue is hidden", ModeTile.Mode, Tile->GetName().ToStdString(), Name);
+                SetQueueSwitch(ModeTile, Switch.c_str(), false);
+            }
+        }
+        return Tile;
+    }
+    return Tile;
+}
+
 // How many times this visit to the main menu looked for its tiles.
 static int32_t Looks = 0;
 
@@ -166,7 +247,7 @@ static void FindModeTiles()
     {
         for (const FModeTile& ModeTile : ModeTiles)
         {
-            EnableQueue(ModeTile);
+            SetQueueSwitch(ModeTile, ModeTile.QueueSwitch, true);
         }
     }
     ++Looks;
@@ -190,6 +271,7 @@ static void FindModeTiles()
         }
         if (Tile)
         {
+            Tile = SeparateTile(ModeTile, Tile);
             ModeTile.Generator = Tile;
             Log::Info(L"{} tile: it is {} ({})", ModeTile.Mode, Tile->GetName().ToStdString(), Named.empty() ? L"the matchmaking widget's " + std::wstring(ModeTile.MissionGen) : std::wstring(L"by its name"));
             SetTileTexts(ModeTile, Tile);

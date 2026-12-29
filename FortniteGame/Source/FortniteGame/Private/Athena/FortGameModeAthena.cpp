@@ -135,6 +135,8 @@
 #include "UObject/ScriptDelegates.h"
 #include "UObject/Stack.h"
 #include "UObject/UnrealType.h"
+#include <random>
+#include "Algo/AnyOf.h"
 #include "UObject/UObjectIterator.h"
 #include "UObject/WeakObjectPtr.h"
 #include "Logging/LogMacros.h"
@@ -705,6 +707,9 @@ namespace
         TSet<FWeakObjectPtr> LategameEquipped;
         int32_t LategameLooks = 0;
         FTimerHandle LategameTimer;
+        // The circle the clients see from the bus (ShowLategameZone), and whether the build's own has taken over.
+        FWeakObjectPtr LategamePreview;
+        bool bLategameClosed = false;
         // The tick after OnCurrentPlaylistLoaded; before 4.4, CheckMatchPlaylist's.
         FTimerHandle PlaylistTimer;
         // 7.30+: the placed spawners' vehicles spawned while ShouldSpawnVehicle's gate was open, rolled the tick after
@@ -5122,8 +5127,8 @@ bool AFortGameModeAthena::GetLategameZone(FVector& OutCenter, float& OutRadius) 
 }
 
 #if WITH_SERVER_CODE
-// The zone: around a placed container (so on land, with loot), the one of a few picked at random with the most others near
-// it. The later circles each lie at random inside the one before.
+// The zone: around a placed container (so on land, with loot) of a part of the island picked at random, each part with
+// enough of them as likely as the next, away from the server's last few matches' zones. The later circles each lie at random inside the one before.
 static bool PickLategameZone(AFortGameModeAthena* Athena, AFortAthenaMapInfo* MapInfo)
 {
     FMatchEvents& Events = MatchEventsOf(Athena);
@@ -5160,24 +5165,44 @@ static bool PickLategameZone(AFortGameModeAthena* Athena, AFortAthenaMapInfo* Ma
     {
         return false;
     }
-    constexpr int32_t Candidates = 3;
-    const float Radius = AFortGameModeAthena::LategameCircles[1].Radius;
-    FVector Center = Spots[0];
-    int32_t Most = 0;
-    for (int32_t Try = 0; Try < Candidates; ++Try)
+    constexpr float CellSize = 20000.0f;
+    constexpr int32_t MinInCell = 6;
+    constexpr int32_t RememberedZones = 4;
+    constexpr float MinFromLast = 50000.0f;
+    static TArray<FVector> LastZones;
+    // Not the engine's rand(), which starts the same with each server unless something seeded it.
+    static std::mt19937 Random{ std::random_device{}() };
+    const auto RandomIndex = [](int32_t Num) { return std::uniform_int_distribution<int32_t>(0, Num - 1)(Random); };
+    TMap<uint64_t, TArray<FVector>> Cells;
+    for (const FVector& Spot : Spots)
     {
-        const FVector& Candidate = Spots[FMath::Rand() % Spots.Num()];
-        int32_t Near = 0;
-        for (const FVector& Spot : Spots)
+        const uint32_t CellX = static_cast<uint32_t>(static_cast<int32_t>(FMath::FloorToFloat(Spot.X / CellSize)));
+        const uint32_t CellY = static_cast<uint32_t>(static_cast<int32_t>(FMath::FloorToFloat(Spot.Y / CellSize)));
+        Cells.FindOrAdd(static_cast<uint64_t>(CellX) << 32 | CellY).Add(Spot);
+    }
+    TArray<FVector> Places;
+    TArray<FVector> NewPlaces;
+    for (const TPair<uint64_t, TArray<FVector>>& Cell : Cells)
+    {
+        if (Cell.Value.Num() < MinInCell)
         {
-            Near += (Spot.X - Candidate.X) * (Spot.X - Candidate.X) + (Spot.Y - Candidate.Y) * (Spot.Y - Candidate.Y) < Radius * Radius ? 1 : 0;
+            continue;
         }
-        if (Near > Most)
+        const FVector Place = Cell.Value[RandomIndex(Cell.Value.Num())];
+        Places.Add(Place);
+        const bool bNearLast = Algo::AnyOf(LastZones, [&Place](const FVector& Last) { return (Last.X - Place.X) * (Last.X - Place.X) + (Last.Y - Place.Y) * (Last.Y - Place.Y) < MinFromLast * MinFromLast; });
+        if (!bNearLast)
         {
-            Most = Near;
-            Center = Candidate;
+            NewPlaces.Add(Place);
         }
     }
+    const TArray<FVector>& Choices = NewPlaces.Num() > 0 ? NewPlaces : Places.Num() > 0 ? Places : Spots;
+    FVector Center = Choices[RandomIndex(Choices.Num())];
+    if (LastZones.Num() >= RememberedZones)
+    {
+        LastZones.RemoveAt(0);
+    }
+    LastZones.Add(Center);
     for (int32_t Index = 0; Index < static_cast<int32_t>(std::size(AFortGameModeAthena::LategameCircles)); ++Index)
     {
         if (Index > 0)
@@ -5190,9 +5215,9 @@ static bool PickLategameZone(AFortGameModeAthena* Athena, AFortAthenaMapInfo* Ma
         }
         Events.LategameCenters.Add(Center);
     }
-    Events.LategameBusYaw = FMath::FRand() * 360.0f;
-    UE_LOG(LogFortGameModeAthena, Log, TEXT("Lategame: the zone is at (%.0f, %.0f, %.0f), with %d containers near it of the %d on the island%s"), Events.LategameCenters[0].X, Events.LategameCenters[0].Y,
-        Events.LategameCenters[0].Z, Most, Spots.Num(), bKnown ? L"" : L" (no drop zone or volume to tell the island by)");
+    Events.LategameBusYaw = static_cast<float>(RandomIndex(360));
+    UE_LOG(LogFortGameModeAthena, Log, TEXT("Lategame: the zone is at (%.0f, %.0f, %.0f), one of %d places (%d containers on the island)%s"), Events.LategameCenters[0].X, Events.LategameCenters[0].Y,
+        Events.LategameCenters[0].Z, Choices.Num(), Spots.Num(), bKnown ? L"" : L" (no drop zone or volume to tell the island by)");
     return true;
 }
 
@@ -5212,7 +5237,7 @@ static void SetLategameCircles(AFortAthenaMapInfo* MapInfo)
     };
     if (AFortAthenaMapInfo::HasSafeZoneStartDelay())
     {
-        Set(MapInfo->GetMember_SafeZoneStartDelay(), 2.0f);
+        Set(MapInfo->GetMember_SafeZoneStartDelay(), 0.5f);
     }
     TStructArray<FFortSafeZoneDefinition>& Definitions = MapInfo->SafeZoneDefinitions;
     constexpr int32_t NumCircles = static_cast<int32_t>(std::size(AFortGameModeAthena::LategameCircles));
@@ -5296,14 +5321,106 @@ static void SetLategameBus(AFortGameModeAthena* Athena, AFortAthenaAircraft* Air
     UE_LOG(LogFortGameModeAthena, Error, TEXT("Lategame: the bus keeps (part of) its own path, only written: %s. %s has:%s"), Written.IsEmpty() ? L"nothing" : *Written, *Class->GetName(), *Members);
 }
 
+// Puts Indicator's circle on the first circle, closed: it stays there until StartShrink.
+static void CloseLategameCircle(AFortSafeZoneIndicator* Indicator, const FVector& Center, float StartShrink, float FinishShrink)
+{
+    constexpr float Radius = AFortGameModeAthena::LategameCircles[0].Radius;
+    Indicator->Radius = Radius;
+    Indicator->NextRadius = Radius;
+    if (AFortSafeZoneIndicator::HasLastRadius())
+    {
+        Indicator->LastRadius = Radius;
+    }
+    if (AFortSafeZoneIndicator::HasLastCenter())
+    {
+        Indicator->LastCenter = Center;
+    }
+    if (AFortSafeZoneIndicator::HasNextCenter())
+    {
+        Indicator->NextCenter = Center;
+    }
+    if (AFortSafeZoneIndicator::HasShrinkTimes())
+    {
+        Indicator->SafeZoneStartShrinkTime = StartShrink;
+        Indicator->SafeZoneFinishShrinkTime = FinishShrink;
+    }
+    Indicator->ForceNetUpdate();
+}
+
+static void RemoveLategamePreview(AFortGameModeAthena* Athena)
+{
+    AFortSafeZoneIndicator* const Preview = static_cast<AFortSafeZoneIndicator*>(MatchEventsOf(Athena).LategamePreview.Get());
+    if (!Preview)
+    {
+        return;
+    }
+    MatchEventsOf(Athena).LategamePreview = nullptr;
+    AFortGameStateAthena* const GameState = AthenaGameStateOf(Athena);
+    if (GameState && AFortGameStateAthena::HasSafeZoneIndicator() && static_cast<AFortSafeZoneIndicator*>(GameState->SafeZoneIndicator) == Preview)
+    {
+        GameState->SafeZoneIndicator = static_cast<AFortSafeZoneIndicator*>(Athena->SafeZoneIndicator);
+        GameState->ForceNetUpdate();
+    }
+    Preview->Destroy();
+}
+
+// The zone is closed before anyone jumps: the build's storm only starts once the bus is through, so while it flies the
+// game state has a circle of Core's, which the clients show. It hurts nobody: the game mode, whose circle the storm goes
+// by, doesn't have it. The build's own takes its place (MoveLategameStorm).
+static void ShowLategameZone(AFortGameModeAthena* Athena)
+{
+    FMatchEvents& Events = MatchEventsOf(Athena);
+    AFortGameStateAthena* const GameState = AthenaGameStateOf(Athena);
+    if (!GameState || Events.LategamePreview.Get() || static_cast<AFortSafeZoneIndicator*>(Athena->SafeZoneIndicator) || !AFortGameStateAthena::HasSafeZoneIndicator())
+    {
+        return;
+    }
+    // The game mode's own class for it, whatever the build calls that member.
+    UClass* IndicatorClass = nullptr;
+    UObject* const Object = reinterpret_cast<UObject*>(Athena);
+    for (TFieldIterator<UObjectProperty> It(Object->GetClass()); It && !IndicatorClass; ++It)
+    {
+        UClass* const Value = Cast<UClass>(It->GetObjectPropertyValue(It->ContainerPtrToValuePtr<void>(Object)));
+        IndicatorClass = Value && Value->IsChildOf(AFortSafeZoneIndicator::StaticClass()) ? Value : nullptr;
+    }
+    if (!IndicatorClass)
+    {
+        UE_LOG(LogFortGameModeAthena, Error, TEXT("Lategame: the game mode has no storm circle class, the zone only shows once the bus is through"));
+        return;
+    }
+    const FVector& Center = Events.LategameCenters[0];
+    FTransform Transform;
+    Transform.SetLocation(Center);
+    FActorSpawnParameters SpawnInfo;
+    SpawnInfo.ObjectFlags = SpawnInfo.ObjectFlags | RF_Transient;
+    SpawnInfo.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+    AFortSafeZoneIndicator* const Preview = Cast<AFortSafeZoneIndicator>(Athena->GetWorld()->SpawnActor(IndicatorClass, &Transform, SpawnInfo));
+    if (!Preview)
+    {
+        UE_LOG(LogFortGameModeAthena, Error, TEXT("Lategame: couldn't spawn %s"), *IndicatorClass->GetName());
+        return;
+    }
+    // About when the build's storm will have its second circle start: what the clients' timer counts to.
+    constexpr float Drop = 2.0f * AFortGameModeAthena::LategameBusReach / AFortGameModeAthena::LategameBusSpeed;
+    const float Now = Athena->GetWorld()->GetTimeSeconds();
+    const float StartShrink = (Events.LategameBusStart > 0.0f ? Events.LategameBusStart : Now) + AFortGameModeAthena::LategameBusLead + Drop + AFortGameModeAthena::LategameCircles[1].WaitTime;
+    CloseLategameCircle(Preview, Center, StartShrink, StartShrink + AFortGameModeAthena::LategameCircles[1].ShrinkTime);
+    Events.LategamePreview = FWeakObjectPtr(reinterpret_cast<UObject*>(Preview));
+    GameState->SafeZoneIndicator = Preview;
+    GameState->ForceNetUpdate();
+    UE_LOG(LogFortGameModeAthena, Log, TEXT("Lategame: the zone is closed as the bus leaves (%s), radius %.0f"), *IndicatorClass->GetName(), static_cast<float>(Preview->Radius));
+}
+
 // The storm's centres are the build's: it picks them all as the storm starts, and gives the circle each as its phase begins.
-// They are the zone's from then on; a circle the build has begun already gets its own here. Looked at until the first
-// circle is there, for a minute at most (all match long if the build has no centres to set ahead): nothing on 1.11 tells
-// when a circle comes (OnSafeZoneUpdated is 4.1's).
+// They are the zone's from then on; the build's first circle, which would close from over the whole island, is closed as it
+// comes. Looked at until it is there, for a minute at most (all match long if the build has no centres to set ahead):
+// nothing on 1.11 tells when a circle comes (OnSafeZoneUpdated is 4.1's).
 static void MoveLategameStorm(AFortGameModeAthena* Athena)
 {
-    constexpr float LookInterval = 0.5f;
-    constexpr int32_t MostLooks = 120;
+    constexpr float LookInterval = 0.1f;
+    constexpr int32_t MostLooks = 600;
+    // The preview is given up if the build's circle isn't there by then, in case it is what holds it back.
+    constexpr int32_t LooksWithPreview = 100;
     FMatchEvents& Events = MatchEventsOf(Athena);
     const TArray<FVector>& Centers = Events.LategameCenters;
     if (Centers.Num() == 0)
@@ -5319,33 +5436,48 @@ static void MoveLategameStorm(AFortGameModeAthena* Athena)
         (*Locations)[Index].Y = CenterOf(Index).Y;
     }
     AFortSafeZoneIndicator* const Indicator = static_cast<AFortSafeZoneIndicator*>(Athena->SafeZoneIndicator);
+    const int32_t Phase = Athena->SafeZonePhase;
     if (Indicator && static_cast<float>(Indicator->NextRadius) > 0.0f)
     {
-        const int32_t Phase = Athena->SafeZonePhase;
-        FVector Next = AFortSafeZoneIndicator::HasNextCenter() ? static_cast<FVector>(Indicator->NextCenter) : FVector();
-        const FVector Wanted = CenterOf(Phase);
-        const bool bMoved = AFortSafeZoneIndicator::HasNextCenter() && (FMath::Abs(Next.X - Wanted.X) > 100.0f || FMath::Abs(Next.Y - Wanted.Y) > 100.0f);
-        if (bMoved)
+        if (!Events.bLategameClosed)
         {
-            Next.X = Wanted.X;
-            Next.Y = Wanted.Y;
-            Indicator->NextCenter = Next;
-            Indicator->ForceNetUpdate();
+            Events.bLategameClosed = true;
+            const float RadiusBefore = Indicator->Radius;
+            const float NextBefore = Indicator->NextRadius;
+            // Its shrink times stay the build's, which goes on to the next circle by them.
+            const bool bTimes = AFortSafeZoneIndicator::HasShrinkTimes();
+            CloseLategameCircle(Indicator, Centers[0], bTimes ? static_cast<float>(Indicator->SafeZoneStartShrinkTime) : 0.0f, bTimes ? static_cast<float>(Indicator->SafeZoneFinishShrinkTime) : 0.0f);
+            RemoveLategamePreview(Athena);
+            UE_LOG(LogFortGameModeAthena, Log, TEXT("Lategame: the build's storm is there (phase %d, radius %.0f to %.0f), closed on the zone; %d centres set"), Phase, RadiusBefore, NextBefore, NumLocations);
+        }
+        else if (AFortSafeZoneIndicator::HasNextCenter())
+        {
+            FVector Next = Indicator->NextCenter;
+            const FVector Wanted = CenterOf(Phase);
+            if (FMath::Abs(Next.X - Wanted.X) > 100.0f || FMath::Abs(Next.Y - Wanted.Y) > 100.0f)
+            {
+                Next.X = Wanted.X;
+                Next.Y = Wanted.Y;
+                Indicator->NextCenter = Next;
+                Indicator->ForceNetUpdate();
+            }
         }
         if (NumLocations == 0)
         {
-            Events.LategameLooks = 0;
             SetGameModeTimer(Athena, Events.LategameTimer, LookInterval, &MoveLategameStorm);
-            if (!bMoved)
-            {
-                return;
-            }
         }
-        UE_LOG(LogFortGameModeAthena, Log, TEXT("Lategame: the storm closes on the zone: phase %d, radius %.0f to %.0f around (%.0f, %.0f)%s, %d centres set"), Phase, static_cast<float>(Indicator->Radius),
-            static_cast<float>(Indicator->NextRadius), Wanted.X, Wanted.Y, bMoved ? L", moved there" : L"", NumLocations);
         return;
     }
-    if (++Events.LategameLooks < MostLooks)
+    if (Events.bLategameClosed)
+    {
+        return;
+    }
+    if (++Events.LategameLooks == LooksWithPreview)
+    {
+        UE_LOG(LogFortGameModeAthena, Warning, TEXT("Lategame: no storm circle of the build's yet, Core's goes"));
+        RemoveLategamePreview(Athena);
+    }
+    if (Events.LategameLooks < MostLooks)
     {
         SetGameModeTimer(Athena, Events.LategameTimer, LookInterval, &MoveLategameStorm);
         return;
@@ -5386,6 +5518,7 @@ void AFortGameModeAthena::PrepareLategame()
     {
         SetLategameBus(this, static_cast<AFortAthenaAircraft*>(Actor));
     }
+    ShowLategameZone(this);
 #endif
 }
 
