@@ -476,8 +476,9 @@ public:
         UFortWorldItemDefinition* Definition;
         int32_t Count;
     };
-    // An assault rifle, a shotgun, a sniper rifle or a launcher (all rare or better), a shield item, a healing item, their
-    // ammo and the materials.
+    // Five slots, drawn anew each time: an assault rifle, a pump or a tactical shotgun or both, mostly a sniper rifle or a
+    // launcher, a shield item or a healing item or both (the guns but the pump rare or better), with their ammo and the
+    // materials.
     static TArray<FLategameItem> PickLategameLoadout();
     // Server: puts the zone, the storm's circles and the bus, once it is there, where the mode has them. Safe to call again.
     void PrepareLategame();

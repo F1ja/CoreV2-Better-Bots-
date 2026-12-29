@@ -5063,7 +5063,9 @@ TArray<AFortGameModeAthena::FLategameItem> AFortGameModeAthena::PickLategameLoad
     static constexpr FChoice Rifles[] = { { L"Weapons/WID_Assault_Auto_Athena_R_Ore_T03", 1, Medium, 300 }, { L"Weapons/WID_Assault_AutoHigh_Athena_VR_Ore_T03", 1, Medium, 300 },
         { L"Weapons/WID_Assault_AutoHigh_Athena_SR_Ore_T03", 1, Medium, 300 }, { L"Weapons/WID_Assault_SemiAuto_Athena_R_Ore_T03", 1, Medium, 300 },
         { L"Weapons/WID_Assault_Surgical_Athena_VR_Ore_T03", 1, Medium, 300 } };
-    static constexpr FChoice Shotguns[] = { { L"Weapons/WID_Shotgun_SemiAuto_Athena_R_Ore_T03", 1, Shells, 60 }, { L"Weapons/WID_Shotgun_SemiAuto_Athena_VR_Ore_T03", 1, Shells, 60 } };
+    // The pump is only common and uncommon on 1.11, and still its best shotgun.
+    static constexpr FChoice Pumps[] = { { L"Weapons/WID_Shotgun_Standard_Athena_C_Ore_T03", 1, Shells, 60 }, { L"Weapons/WID_Shotgun_Standard_Athena_UC_Ore_T03", 1, Shells, 60 } };
+    static constexpr FChoice Tacticals[] = { { L"Weapons/WID_Shotgun_SemiAuto_Athena_R_Ore_T03", 1, Shells, 60 }, { L"Weapons/WID_Shotgun_SemiAuto_Athena_VR_Ore_T03", 1, Shells, 60 } };
     static constexpr FChoice Heavies[] = { { L"Weapons/WID_Sniper_BoltAction_Scope_Athena_R_Ore_T03", 1, Heavy, 30 }, { L"Weapons/WID_Sniper_BoltAction_Scope_Athena_VR_Ore_T03", 1, Heavy, 30 },
         { L"Weapons/WID_Sniper_BoltAction_Scope_Athena_SR_Ore_T03", 1, Heavy, 30 }, { L"Weapons/WID_Launcher_Rocket_Athena_R_Ore_T03", 1, Rockets, 12 },
         { L"Weapons/WID_Launcher_Rocket_Athena_VR_Ore_T03", 1, Rockets, 12 }, { L"Weapons/WID_Launcher_Rocket_Athena_SR_Ore_T03", 1, Rockets, 12 } };
@@ -5095,11 +5097,36 @@ TArray<AFortGameModeAthena::FLategameItem> AFortGameModeAthena::PickLategameLoad
             Add(FString(Choice.Ammo), Choice.AmmoCount);
         }
     };
+    // The five slots: a rifle, then one of three as likely as each other: a shotgun, a heavy weapon and both kinds of healing;
+    // both shotguns and both kinds of healing; both shotguns, a heavy weapon and one kind of healing (a bot, which holds three
+    // guns, goes without the heavy weapon there).
+    const int32_t Layout = FMath::RandHelper(3);
+    const bool bBothShotguns = Layout != 0;
+    const bool bHeavy = Layout != 1;
+    const bool bBothHeals = Layout != 2;
+    const bool bPump = FMath::RandHelper(2) == 0;
+    const bool bShield = FMath::RandHelper(2) == 0;
     Pick(Rifles, static_cast<int32_t>(std::size(Rifles)));
-    Pick(Shotguns, static_cast<int32_t>(std::size(Shotguns)));
-    Pick(Heavies, static_cast<int32_t>(std::size(Heavies)));
-    Pick(Shields, static_cast<int32_t>(std::size(Shields)));
-    Pick(Heals, static_cast<int32_t>(std::size(Heals)));
+    if (bBothShotguns || bPump)
+    {
+        Pick(Pumps, static_cast<int32_t>(std::size(Pumps)));
+    }
+    if (bBothShotguns || !bPump)
+    {
+        Pick(Tacticals, static_cast<int32_t>(std::size(Tacticals)));
+    }
+    if (bHeavy)
+    {
+        Pick(Heavies, static_cast<int32_t>(std::size(Heavies)));
+    }
+    if (bBothHeals || bShield)
+    {
+        Pick(Shields, static_cast<int32_t>(std::size(Shields)));
+    }
+    if (bBothHeals || !bShield)
+    {
+        Pick(Heals, static_cast<int32_t>(std::size(Heals)));
+    }
     constexpr int32_t Materials = 500;
     if (UFortGameData* const GameData = UFortAssetManager::Get().GetGameData())
     {
