@@ -697,13 +697,14 @@ namespace
         FTimerHandle TimeElapsedTimer;
         // Playground: the match's end, PlaygroundLength from the bus on (also whether RunGamePhase has set the match up).
         FTimerHandle PlaygroundEndTimer;
-        // Lategame: the circles' centres (LategameCircles) once picked, the bus's heading and when it set off, who has their
+        // Lategame: the circles' centres (LategameCircles) once picked, the bus's heading, when it set off and how high, who has their
         // loadout, and the looks for the first circle (MoveLategameStorm).
         TArray<FVector> LategameCenters;
         bool bLategameCircles = false;
         bool bLategameTeams = false;
         float LategameBusYaw = 0.0f;
         float LategameBusStart = 0.0f;
+        float LategameBusZ = 0.0f;
         TSet<FWeakObjectPtr> LategameEquipped;
         int32_t LategameLooks = 0;
         FTimerHandle LategameTimer;
@@ -5288,8 +5289,14 @@ static void SetLategameBus(AFortGameModeAthena* Athena, AFortAthenaAircraft* Air
     UScriptStruct* const InfoStruct = InfoProperty ? static_cast<UScriptStruct*>(InfoProperty->Struct) : nullptr;
     UStruct* const Owner = InfoStruct ? static_cast<UStruct*>(InfoStruct) : static_cast<UStruct*>(Class);
     void* const Path = InfoStruct ? InfoProperty->ContainerPtrToValuePtr<void>(Object) : static_cast<void*>(Object);
-    // As high as the game has it.
+    // Lower over the zone than the game has it, whose own height is only there the first time.
     FVector Start = Aircraft->GetTransform().GetLocation();
+    const float GameZ = Start.Z;
+    if (bFirst)
+    {
+        Events.LategameBusZ = GameZ > Center.Z ? Center.Z + (GameZ - Center.Z) * AFortGameModeAthena::LategameBusHeight : GameZ;
+    }
+    Start.Z = Events.LategameBusZ;
     Start.X = Center.X - FMath::Cos(Radians) * Back;
     Start.Y = Center.Y - FMath::Sin(Radians) * Back;
     FRotator Rotation;
@@ -5309,7 +5316,7 @@ static void SetLategameBus(AFortGameModeAthena* Athena, AFortAthenaAircraft* Air
     }
     if (bPath && bTimes)
     {
-        UE_LOG(LogFortGameModeAthena, Log, TEXT("Lategame: the bus flies over the zone at yaw %.0f, its doors open from %.0f s to %.0f s (%s%s)"), Yaw, Lead, DropEnd, InfoStruct ? L"FlightInfo: " : L"", *Written);
+        UE_LOG(LogFortGameModeAthena, Log, TEXT("Lategame: the bus flies over the zone at yaw %.0f, %.0f over it instead of %.0f, its doors open from %.0f s to %.0f s (%s%s)"), Yaw, Start.Z - Center.Z, GameZ - Center.Z, Lead, DropEnd, InfoStruct ? L"FlightInfo: " : L"", *Written);
         return;
     }
     FString Members;
@@ -5601,7 +5608,7 @@ static void GivePlaygroundEliminationItems(AController* Eliminator)
 #endif
 }
 
-void AFortGameModeAthena::RestorePlaygroundEliminator(AController* Eliminator)
+void AFortGameModeAthena::RewardEliminator(AController* Eliminator)
 {
 #if WITH_SERVER_CODE
     AFortPawn* const Pawn = Eliminator ? Cast<AFortPawn>(reinterpret_cast<UObject*>(Eliminator->GetPawn())) : nullptr;
@@ -5611,15 +5618,24 @@ void AFortGameModeAthena::RestorePlaygroundEliminator(AController* Eliminator)
     }
     const float HealthBefore = Pawn->GetHealth();
     const float ShieldBefore = Pawn->GetShield();
-    // A health that is full is left alone, as SetShield leaves a full shield.
-    if (HealthBefore < Pawn->GetMaxHealth())
+    const bool bLategame = IsLategame();
+    // Lategame's siphon: what the health has no room for goes to the shield.
+    const float MissingHealth = FMath::Max(0.0f, Pawn->GetMaxHealth() - HealthBefore);
+    const float ToHealth = bLategame ? FMath::Min(LategameSiphon, MissingHealth) : MissingHealth;
+    const float NewShield = bLategame ? FMath::Min(ShieldBefore + LategameSiphon - ToHealth, Pawn->GetMaxShield()) : Pawn->GetMaxShield();
+    // A health that is full is left alone, as SetShield leaves a shield that has its value.
+    if (ToHealth > 0.0f)
     {
-        Pawn->SetHealth(Pawn->GetMaxHealth());
+        Pawn->SetHealth(HealthBefore + ToHealth);
     }
-    const bool bShield = Pawn->SetShield(Pawn->GetMaxShield());
-    UE_LOG(LogFortGameModeAthena, Log, TEXT("Playground: %s's elimination takes them from %.0f health and %.0f shield to %.0f and %.0f%s"), *Eliminator->GetName(), HealthBefore, ShieldBefore,
+    // By SetShield, never written straight: the damage has to know of it too.
+    const bool bShield = NewShield <= ShieldBefore || Pawn->SetShield(NewShield);
+    UE_LOG(LogFortGameModeAthena, Log, TEXT("%s: %s's elimination takes them from %.0f health and %.0f shield to %.0f and %.0f%s"), bLategame ? L"Lategame" : L"Playground", *Eliminator->GetName(), HealthBefore, ShieldBefore,
         Pawn->GetHealth(), Pawn->GetShield(), bShield ? L"" : L" (no shield to set)");
-    GivePlaygroundEliminationItems(Eliminator);
+    if (!bLategame)
+    {
+        GivePlaygroundEliminationItems(Eliminator);
+    }
 #endif
 }
 

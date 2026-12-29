@@ -4040,9 +4040,9 @@ void FCoreAthenaBotManager::RemoveFromAliveBots(FCoreAthenaBotController* Bot, A
     const int32_t TeamsBefore = AliveTeams(true).Num();
     AFortPlayerStateAthena* State = Bot->GetPlayerState();
     FCoreAthenaBotController* KillerBot = FindBot(KillerState);
-    if (KillerState && KillerState != State && bAircraftStarted && AFortGameModeAthena::IsPlayground())
+    if (KillerState && KillerState != State && bAircraftStarted && AFortGameModeAthena::IsCoreMode())
     {
-        AFortGameModeAthena::RestorePlaygroundEliminator(KillerBot ? reinterpret_cast<AController*>(KillerBot->GetController())
+        AFortGameModeAthena::RewardEliminator(KillerBot ? reinterpret_cast<AController*>(KillerBot->GetController())
             : Cast<AController>(reinterpret_cast<UObject*>(KillerState->GetOwner())));
     }
     if (KillerBot && KillerBot != Bot)

@@ -440,9 +440,10 @@ public:
     static constexpr int32_t PlaygroundEliminationLight = 200;
     static constexpr int32_t PlaygroundEliminationHeavy = 60;
     static constexpr int32_t PlaygroundEliminationRockets = 25;
-    // Server: Eliminator's pawn, if it still stands, has its full health and shield, and the elimination's materials and
-    // ammo (what the inventory has no room for drops at its feet).
-    static void RestorePlaygroundEliminator(AController* Eliminator);
+    // Server, in either of Core's modes: what an elimination gives Eliminator's pawn, if it still stands. Playground: its full
+    // health and shield, and the materials and ammo above (what the inventory has no room for drops at its feet).
+    // Lategame: LategameSiphon.
+    static void RewardEliminator(AController* Eliminator);
 
     // Core's Lategame on 1.11, which has no such mode either: with -CorePlayground, a match of the Blitz queue
     // (LategamePlaylistId; 2.4.2's, 1.11 has no mode for it), and with -CorePlayground=Lategame any match. Up to
@@ -453,6 +454,8 @@ public:
     static constexpr int32_t LategamePlaylistId = 19;
     static constexpr int32_t LategameMaxPlayers = 25;
     static constexpr float LategameShield = 100.0f;
+    // What an elimination gives back: health, then what is left of it as shield.
+    static constexpr float LategameSiphon = 75.0f;
     // The circles: the first is the zone, closed from the bus on, the last closes on nothing.
     struct FLategameCircle
     {
@@ -466,6 +469,8 @@ public:
     static constexpr float LategameBusSpeed = 2500.0f;
     static constexpr float LategameBusLead = 10.0f;
     static constexpr float LategameBusReach = 20000.0f;
+    // The share of the game's own height over the zone it flies at.
+    static constexpr float LategameBusHeight = 2.0f / 3.0f;
     struct FLategameItem
     {
         UFortWorldItemDefinition* Definition;
