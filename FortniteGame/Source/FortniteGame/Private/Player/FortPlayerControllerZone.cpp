@@ -1158,6 +1158,16 @@ void AFortPlayerControllerZone::HookVTables()
     }
 }
 
+void AFortPlayerControllerZone::ServerRequestSeatChange(int32_t TargetSeatIndex)
+{
+    Reflection::FParams Params(FindStaticFunction_ServerRequestSeatChange());
+    if (Params.Has(L"TargetSeatIndex"))
+    {
+        Params.Set<int32_t>(L"TargetSeatIndex", TargetSeatIndex);
+        Params.Call(this);
+    }
+}
+
 void AFortPlayerControllerZone::ServerTriggerSetupTeleportCameraEvent_ImplementationHK(AFortPlayerControllerZone* This)
 {
     This->ServerTriggerSetupTeleportCameraEvent_Implementation();

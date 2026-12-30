@@ -21,6 +21,7 @@ class ABuildingActor;
 class ABuildingContainer;
 class AAthenaCapturePoint;
 class AFortAthenaSupplyDrop;
+class AAthenaGoosePickup;
 class ABuildingSMActor;
 class ABuildingWall;
 class AFortAthenaAircraft;
@@ -815,6 +816,12 @@ private:
     bool TakeSeat(AFortAthenaVehicle* Plane, int32_t Seat);
     void TickFlying(float Now, float DeltaSeconds);
     void FlyPlane(AFortAthenaVehicle* Plane, float Now, float DeltaSeconds);
+    // A player on a wing who changed seats wants the controls: the bot leaves them. True once it did.
+    bool GiveControlsBack(AFortAthenaVehicle* Plane, float Now);
+    // What stands around the plane, and the way out of it.
+    void LookAroundPlane(AFortAthenaVehicle* Plane, const FVector& Position, const FVector& Heading, float Speed, float Ceiling, float Now);
+    // The floating upgrade worth flying to: the closest, medkits first once the plane is damaged.
+    void PickFlightTarget(const FVector& Position, const FVector& Heading, const FVector& Center, float Radius, float Ceiling, float HealthPart, float Now);
     void FreeFalling(float Now);
     // The game put the bot's pawn in a skydive from the ground (a rift's): FreeFalling takes it down.
     void BeginFreeFalling(float Now);
@@ -1668,15 +1675,46 @@ private:
     float FlightBadTime = 0.0f;
     float FlightStuckTime = 0.0f;
     float FlightPlacedUntil = 0.0f;
+    // The highest ground on the plane's way, and the ground close to it.
     float FlightGround = 0.0f;
+    float FlightGroundNear = 0.0f;
     bool bFlightObstacle = false;
+    float FlightDodgeUntil = 0.0f;
+    float FlightDodgeYaw = 0.0f;
+    float FlightDodgePitch = 0.0f;
+    float FlightYawRate = 0.0f;
+    float FlightPitchRate = 0.0f;
+    float FlightSpeed = 0.0f;
+    float FlightHealth = 0.0f;
+    float FlightMaxHealth = 0.0f;
+    float FlightDangerUntil = 0.0f;
+    float FlightCeilingTime = 0.0f;
+    TWeakObjectPtr<AAthenaGoosePickup> FlightTarget;
+    TWeakObjectPtr<AAthenaGoosePickup> FlightSkipped;
+    float NextFlightTarget = 0.0f;
+    float FlightTargetUntil = 0.0f;
+    float FlightSkippedUntil = 0.0f;
+    float NextBoostThought = 0.0f;
+    float BoostUntil = 0.0f;
+    float BoostReady = 0.0f;
+    bool bFlightSprint = false;
+    int32_t FlightBoosts = 0;
+    int32_t FlightPickups = 0;
+    // The player on the wing and their seat, to see them change it.
+    FWeakObjectPtr FlightRider;
+    int32_t FlightRiderSeat = -1;
     float FlightYaw = 0.0f;
     float FlightPitch = 0.0f;
     float FlightRoll = 0.0f;
     FVector FlightLastPosition;
-    // The pilot it is, drawn once: its speed (cm/s), how fast it turns (degrees a second), how far its heading strays
+    // The pilot it is, drawn once: how good it is (0 to 1), its speed (a part of the plane's top speed, then cm/s), how long
+    // before the circle moves it leaves for the next one, how fast it turns (degrees a second), how far its heading strays
     // (degrees), how high it likes to fly over the ground, and its circle (a part of the zone's radius, and its side).
+    float PilotSkill = 0.0f;
+    float PilotPace = 0.0f;
+    float PilotLead = 0.0f;
     float PilotSpeed = 0.0f;
+    float PilotBoostSpeed = 0.0f;
     float PilotTurn = 0.0f;
     float PilotStray = 0.0f;
     float PilotHeight = 0.0f;

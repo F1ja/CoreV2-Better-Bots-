@@ -4,6 +4,7 @@
 #include "GameplayTagContainer.h"
 #include "Engine/NetSerialization.h"
 #include "Pawns/FortPawn.h"
+#include "Athena/FortAthenaVehicleInputState.h"
 #include "Templates/SubclassOf.h"
 #include "UObject/Stack.h"
 #include "UObject/WeakObjectPtr.h"
@@ -117,6 +118,9 @@ class AFortPlayerPawn : public AFortPawn
     DefineUFunction(GetVehicleActor)
     DefineUFunction(GetVehicle)
     DefineUFunction(ServerOnExitVehicle)
+    // From 8.50.
+    DefineUFunction(ServerUpdateVehicleInputStateReliable)
+    DefineUFunction(MulticastUpdateVehicleInputStateReliable)
     // 13.00 on.
     DefineUFunction(GetTetherPawn)
     DefineUFunction(PushAnimBPOverride)
@@ -213,6 +217,14 @@ public:
     AActor* GetVehicleActor() const;
     // The build's own (14.10 0x2A361B0; a native, not an RPC): out of the vehicle, whatever is in the way, and next to it.
     void ServerOnExitVehicle();
+    // The input of a driver the server plays (a bot): the axes, and the buttons where they change. Nothing on builds
+    // before 8.50, which keep the input on the vehicle.
+    DefineUStructProperty(FFortAthenaVehicleInputStateUnreliable, VehicleInputStateUnreliable)
+    static bool HasVehicleInputState() { return StaticClass() && Member_VehicleInputStateUnreliable.IsAvailable() && FFortAthenaVehicleInputStateUnreliable::StaticStruct(); }
+    void SetVehicleSprinting(bool bSprinting);
+    // From 8.00 or so (replicated): the storm has the pawn.
+    DefineBitfieldUProperty(bIsOutsideSafeZone)
+    bool IsOutsideSafeZone() const { return Member_bIsOutsideSafeZone.IsAvailable() && bIsOutsideSafeZone; }
     // 13.00 and later: the pawn this one is tethered to (the Loot Shark it rides), null where the build has no such function.
     AActor* GetTetherPawn() const;
     // The build's own (12.61, CL-13498980): swimming in the water storm, the custom movement mode Floating. StartFloating

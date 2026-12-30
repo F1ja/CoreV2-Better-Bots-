@@ -207,6 +207,32 @@ void AFortPlayerPawn::ServerOnExitVehicle()
     Params.Call(this);
 }
 
+void AFortPlayerPawn::SetVehicleSprinting(bool bSprinting)
+{
+#if WITH_SERVER_CODE
+    if (!FFortAthenaVehicleInputStateReliable::HasSprinting())
+    {
+        return;
+    }
+    // The server's RPC where the build still has its body, which is what sends the multicast; else the multicast itself.
+    UFunction* const Server = FindStaticFunction_ServerUpdateVehicleInputStateReliable();
+    const int32_t Index = Server ? Finder::ImplementationIndex(Server) : -1;
+    const bool bServer = Index >= 0 && (*reinterpret_cast<void***>(this))[Index] != Natives::SharedEmptyFunction;
+    Reflection::FParams Params(bServer ? Server : FindStaticFunction_MulticastUpdateVehicleInputStateReliable(), true);
+    if (Params.Has(L"ReliableInput"))
+    {
+        static_cast<FFortAthenaVehicleInputStateReliable*>(Params.GetAddress(L"ReliableInput"))->bIsSprinting = bSprinting;
+        Params.Call(this);
+    }
+    static bool bLogged = false;
+    if (!bLogged)
+    {
+        bLogged = true;
+        UE_LOG(LogFort, Log, TEXT("Vehicle buttons: ServerUpdateVehicleInputStateReliable_Implementation is slot 0x%X, %s"), Index, bServer ? L"native" : L"stripped or not found: the multicast is sent instead");
+    }
+#endif
+}
+
 bool AFortPlayerPawn::HasFloating()
 {
     return FindStaticFunction_StartFloating() && FindStaticFunction_EndFloating() && FindStaticFunction_HasStartedFloating() && FindStaticFunction_IsInFloatingMovement();

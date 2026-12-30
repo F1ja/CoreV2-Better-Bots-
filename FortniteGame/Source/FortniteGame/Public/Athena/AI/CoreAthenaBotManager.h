@@ -249,6 +249,7 @@ public:
     // The bot whose pawn or player state this is, or null.
     FCoreAthenaBotController* FindBot(const UObject* PawnOrPlayerState) const;
     static bool IsBotPawn(const UObject* Object);
+    const TArray<TUniquePtr<FCoreAthenaBotController>>& GetPlayerBots() const { return PlayerBots; }
 
     // The bots a player eliminated (AFortGameModeAthena's match results add them to the player's kills).
     static int32_t BotKillsOf(const AFortPlayerStateAthena* PlayerState);

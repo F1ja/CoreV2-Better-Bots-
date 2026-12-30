@@ -9,6 +9,23 @@ DEFINE_LOG_CATEGORY_STATIC(LogFortVehicle, Log, All);
 
 static Finder::FFerretSmashedThroughCalls SmashedThroughCalls;
 
+float AFortAthenaDoghouseVehicle::GetTopSpeedKmh() const
+{
+    return StaticClass() && Member_BaseFlightParams.IsAvailable() && FFlightParams::StaticStruct() ? static_cast<float>(GetMember_BaseFlightParams().TopSpeedKmh) : 0.0f;
+}
+
+bool AFortAthenaDoghouseVehicle::IsEngineOn() const
+{
+    Reflection::FParams Params(FindStaticFunction_IsEngineOn());
+    return Params.Call(const_cast<AFortAthenaDoghouseVehicle*>(this)) && Params.Take<bool>(L"ReturnValue");
+}
+
+void AFortAthenaDoghouseVehicle::OnRep_ControlState()
+{
+    Reflection::FParams Params(FindStaticFunction_OnRep_ControlState());
+    Params.Call(this);
+}
+
 bool AFortAthenaFerretVehicle::IsBoosting() const
 {
     Reflection::FParams Params(StaticFunction_IsBoosting());

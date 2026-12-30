@@ -53,6 +53,11 @@ class AAthenaGoosePickup : public AActor
     DefineUFunction(OnRep_DisplayIndex)
 
 public:
+    // EGoosePickupState: 2, Deployed, while it floats and can be taken.
+    DefineOptionalUProperty(uint8_t, PickupState)
+    bool IsDeployed() const { return !Member_PickupState.IsAvailable() || PickupState == 2; }
+    // The medkit's loot table.
+    bool IsHealth() const;
     DefineUProperty(int32_t, DisplayIndex)
     DefineUProperty(FName, ForcedLootTableName)
     DefineUStructArrayProperty(FGooseDisplayData, DisplayData)

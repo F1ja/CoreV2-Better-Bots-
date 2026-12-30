@@ -19,6 +19,17 @@ static const uint8_t* PickupDefault()
     return Class ? reinterpret_cast<const uint8_t*>(Class->GetDefaultObject(false)) : nullptr;
 }
 
+bool AAthenaGoosePickup::IsHealth() const
+{
+    if (!HasSpawnMembers())
+    {
+        return false;
+    }
+    TStructArray<FGooseDisplayData>& Displays = GetMember_DisplayData();
+    const int32_t Index = DisplayIndex;
+    return Index >= 0 && Index < Displays.Num() && static_cast<FName>(Displays[Index].LootTableName) == FName(L"GooseHealth");
+}
+
 ptrdiff_t AAthenaGoosePickup::LootTableNameOffset()
 {
     static ptrdiff_t Offset = -2;

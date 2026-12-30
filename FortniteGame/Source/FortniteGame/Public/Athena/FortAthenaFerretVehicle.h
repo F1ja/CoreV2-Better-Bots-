@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Athena/FortAthenaVehicle.h"
+#include "Athena/FortAthenaDoghouseVehicle.h"
 #include "Math/Vector.h"
 
 class ABuildingActor;
@@ -17,7 +17,7 @@ public:
 };
 
 // Battle Royale's X-4 Stormwing (7.00; FerretVehicle_C).
-class AFortAthenaFerretVehicle : public AFortAthenaVehicle
+class AFortAthenaFerretVehicle : public AFortAthenaDoghouseVehicle
 {
     DefineUnrealClass(AFortAthenaFerretVehicle, FortniteGame)
     DefineUFunction(IsBoosting)

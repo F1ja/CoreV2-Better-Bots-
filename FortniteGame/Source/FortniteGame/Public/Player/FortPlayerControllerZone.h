@@ -53,6 +53,7 @@ class AFortPlayerControllerZone : public AFortPlayerController
     static bool HasPlayerLeecherStatus() { return Member_PlayerLeecherStatus.IsAvailable(); }
     DefineUFunction(ServerTriggerSetupTeleportCameraEvent)
     DefineUFunction(ServerBeginGameplayVote)
+    DefineUFunction(ServerRequestSeatChange)
     DefineUFunction(ServerSubmitGameplayVote)
     DefineUFunction(ServerEndGameplayVote)
     // 12.50+ (Party Royale's changing booths): the booth lets the player's locker change their outfit in the match.
@@ -74,6 +75,8 @@ class AFortPlayerControllerZone : public AFortPlayerController
 
 public:
     void ServerTriggerSetupTeleportCameraEvent_Implementation();
+    // The build's own, as the player's client asks for a seat of the vehicle they are in.
+    void ServerRequestSeatChange(int32_t TargetSeatIndex);
     // Mission Control's votes (5.0+, used from 5.10): the player's widget asks for them, and the game state, for the player's net id
     // (their player state's UniqueId), runs them. Begin takes the vote's settings alone on 5.0-5.21, an FFortVoteConfig
     // from 5.30.
