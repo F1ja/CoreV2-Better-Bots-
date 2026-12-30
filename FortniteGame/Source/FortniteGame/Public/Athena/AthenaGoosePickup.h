@@ -65,6 +65,10 @@ public:
     // EGoosePickupState: 2, Deployed, while it floats and can be taken.
     DefineOptionalUProperty(uint8_t, PickupState)
     bool IsDeployed() const { return !Member_PickupState.IsAvailable() || PickupState == 2; }
+    // 1, Falling: on its way down to where it will float.
+    bool IsFalling() const { return Member_PickupState.IsAvailable() && PickupState == 1; }
+    // The chest's rarity from its loot table's name (Loot_SkyChest_C to _SR), -1 for the medkit.
+    int32_t GetChestRarity() const;
     // The medkit's loot table.
     bool IsHealth() const;
     DefineUProperty(int32_t, DisplayIndex)
@@ -101,8 +105,6 @@ public:
 
 private:
     DefineUStructArrayProperty(FGooseWeaponTierData, WeaponTierData)
-    // The chest's rarity from its loot table's name (Loot_SkyChest_C to _SR), -1 for the medkit.
-    int32_t GetChestRarity() const;
     void BindTouched();
     DECLARE_FUNCTION(execOnTouched);
 };

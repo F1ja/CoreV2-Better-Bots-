@@ -3223,7 +3223,8 @@ void FCoreAthenaBotController::EnterAircraft(AFortAthenaAircraft* InAircraft, fl
     PlayerBotPawn = nullptr;
     // The warmup's pickups don't come along (RemoveAllInventoryItems takes a player's).
     ClearInventory();
-    // The Swap playlist's first loadout, given as the phase changed, before this (CoreV2 #964).
+    // A playlist's starting items and the Swap playlist's first loadout, given as the phase changed, before this (CoreV2 #964).
+    AFortAthenaMutator::GiveStartingItemsToBot(this);
     AFortAthenaMutator_LoadoutSwap::GiveCurrentLoadoutToBot(this);
     if (AFortGameModeAthena::IsLategame())
     {
@@ -4617,11 +4618,11 @@ void FCoreAthenaBotController::BeginFlying(float Now, float Delay)
         const bool bBeginner = Roll < 0.35f;
         const bool bGood = Roll > 0.8f;
         PilotSkill = bBeginner ? RandomRange(0.0f, 0.3f) : bGood ? RandomRange(0.85f, 1.0f) : RandomRange(0.4f, 0.75f);
-        PilotPace = bBeginner ? RandomRange(0.72f, 0.82f) : bGood ? RandomRange(0.93f, 1.0f) : RandomRange(0.82f, 0.93f);
+        PilotPace = RandomRange(0.97f, 1.0f);
         PilotLead = bBeginner ? RandomRange(0.0f, 10.0f) : RandomRange(15.0f, 50.0f);
-        PilotTurn = bBeginner ? RandomRange(24.0f, 32.0f) : bGood ? RandomRange(48.0f, 60.0f) : RandomRange(34.0f, 46.0f);
+        PilotTurn = bBeginner ? RandomRange(38.0f, 48.0f) : bGood ? RandomRange(64.0f, 78.0f) : RandomRange(50.0f, 62.0f);
         PilotStray = bBeginner ? RandomRange(22.0f, 32.0f) : bGood ? RandomRange(3.0f, 7.0f) : RandomRange(9.0f, 16.0f);
-        PilotHeight = RandomRange(9000.0f, 17000.0f);
+        PilotHeight = RandomRange(14000.0f, 28000.0f);
         PilotOrbit = RandomRange(0.25f, 0.7f);
         PilotSide = FMath::FRand() < 0.5f ? -1.0f : 1.0f;
         PilotPhase = RandomRange(0.0f, 6.2831853f);
@@ -4666,6 +4667,7 @@ struct FPlaneSky
     // Where the storm had a plane that was well inside the circle: the ceiling isn't above it.
     float FeltCeiling = 1000000.0f;
     float LoggedTarget = -1.0f;
+    float PlaneHealth = 1.0f;
     int32_t InputFailures = 0;
     int32_t InputSuccesses = 0;
 
@@ -5155,46 +5157,73 @@ void FCoreAthenaBotController::FindWayAhead(AFortAthenaVehicle* Plane, const FVe
 void FCoreAthenaBotController::PickFlightTarget(const FVector& Position, const FVector& Heading, const FVector& Center, float Radius, float Ceiling, float HealthPart, float Now)
 {
 #if WITH_SERVER_CODE
-    AAthenaGoosePickup* const Current = FlightTarget.Get();
-    if (Current && Now < FlightTargetUntil && Current->IsDeployed() && !Current->IsPendingKill() && Dist2D(LocationOf(Current), Center) < Radius)
+    AAthenaGoosePickup* Current = FlightTarget.Get();
+    TArray<AActor*> Ignored;
+    // In the air: one that has sunk to the ground can't be flown into.
+    const auto Floats = [&](AAthenaGoosePickup* Pickup)
     {
-        return;
-    }
-    if (Current)
+        if (Pickup->IsFalling())
+        {
+            return true;
+        }
+        if (Ignored.Num() == 0)
+        {
+            Ignored = FlyingActors(FlightPlane.Get(), Position);
+        }
+        const FVector Spot = LocationOf(Pickup);
+        Ignored.Add(reinterpret_cast<AActor*>(Pickup));
+        FVector Hit;
+        return !UKismetSystemLibrary::LineTraceSingle(FlightPlane.Get(), Spot, Spot - FVector(0.0f, 0.0f, 600.0f), 0, false, false, Hit, Ignored);
+    };
+    // What the way to it costs. A medkit is worth a long way to a damaged plane and little to a whole one, an epic or a
+    // legendary chest a long way to all.
+    const auto CostOf = [&](AAthenaGoosePickup* Pickup)
+    {
+        const FVector Spot = LocationOf(Pickup);
+        const float Distance = Pickup->IsFalling() ? Dist2D(Spot, Position) : (Spot - Position).Size();
+        const float Turn = FMath::Abs(AngleDelta(Heading.Rotation().Yaw, Direction2D(Position, Spot).Rotation().Yaw));
+        const int32_t Rarity = Pickup->GetChestRarity();
+        const float Need = Pickup->IsHealth() ? (HealthPart < 0.5f ? 0.08f : HealthPart < 0.8f ? 0.3f : 4.0f)
+            : (Rarity >= 4 ? 0.15f : Rarity == 3 ? 0.25f : Rarity == 2 ? 0.7f : Rarity == 1 ? 0.9f : 1.1f) * (HealthPart < 0.5f ? 1.5f : 1.0f);
+        return (Distance + Turn * 40.0f) * Need;
+    };
+    const bool bKeep = Current && Now < FlightTargetUntil && (Current->IsDeployed() || Current->IsFalling()) && !Current->IsPendingKill() && Dist2D(LocationOf(Current), Center) < Radius && Floats(Current);
+    // Only a much better one takes it off its way.
+    float Best = bKeep ? CostOf(Current) * 0.6f : 60000.0f;
+    if (Current && !bKeep)
     {
         // Taken, gone, or not reached in time: that one is left alone for a while.
         FlightPickups += !Current->IsDeployed() && (LocationOf(Current) - Position).Size() < 6000.0f ? 1 : 0;
         FlightSkipped = Current;
         FlightSkippedUntil = Now + 12.0f;
+        FlightTarget = nullptr;
+        Current = nullptr;
     }
-    FlightTarget = nullptr;
-    float Best = 60000.0f;
     for (const TWeakObjectPtr<AAthenaGoosePickup>& Entry : PlaneSky.Pickups)
     {
         AAthenaGoosePickup* const Pickup = Entry.Get();
-        if (!Pickup || Pickup->IsPendingKill() || !Pickup->IsDeployed() || (Pickup == FlightSkipped.Get() && Now < FlightSkippedUntil))
+        if (!Pickup || Pickup->IsPendingKill() || Pickup == Current || !(Pickup->IsDeployed() || Pickup->IsFalling()) || (Pickup == FlightSkipped.Get() && Now < FlightSkippedUntil))
         {
             continue;
         }
         const FVector Spot = LocationOf(Pickup);
-        if (Spot.Z > Ceiling - 700.0f || Dist2D(Spot, Center) > Radius * 0.92f)
+        if ((!Pickup->IsFalling() && Spot.Z > Ceiling - 700.0f) || Dist2D(Spot, Center) > Radius * 0.92f)
         {
             continue;
         }
         const float Distance = (Spot - Position).Size();
-        const float Turn = FMath::Abs(AngleDelta(Heading.Rotation().Yaw, Direction2D(Position, Spot).Rotation().Yaw));
-        // A medkit is worth a long way to a damaged plane and little to a whole one.
-        const float Need = Pickup->IsHealth() ? (HealthPart < 0.4f ? 0.25f : HealthPart < 0.75f ? 0.5f : 3.0f) : HealthPart < 0.4f ? 1.5f : 1.0f;
-        const float Cost = (Distance + Turn * 60.0f) * Need;
-        if (Cost >= Best)
+        const float Cost = CostOf(Pickup);
+        if (Cost >= Best || !Floats(Pickup))
         {
             continue;
         }
+        // The best ones are raced for.
+        const bool bRaced = Pickup->GetChestRarity() >= 3 || (Pickup->IsHealth() && HealthPart < 0.5f);
         bool bTaken = false;
         for (const auto& Bot : Manager->GetPlayerBots())
         {
             const FCoreAthenaBotController* const Other = Bot.Get();
-            bTaken = bTaken || (Other != this && Other->State == ECoreAthenaBotState::Flying && Other->FlightTarget.Get() == Pickup && Other->FlightTargetUntil > Now
+            bTaken = bTaken || (!bRaced && Other != this && !Other->bFlightChasing && Other->State == ECoreAthenaBotState::Flying && Other->FlightTarget.Get() == Pickup && Other->FlightTargetUntil > Now
                 && (Other->FlightLastPosition - Spot).Size() < Distance);
         }
         if (!bTaken)
@@ -5202,6 +5231,15 @@ void FCoreAthenaBotController::PickFlightTarget(const FVector& Position, const F
             Best = Cost;
             FlightTarget = Pickup;
             FlightTargetUntil = Now + 25.0f + 1.3f * Distance / FMath::Max(PilotSpeed, 1000.0f);
+        }
+    }
+    if (AAthenaGoosePickup* const Chosen = FlightTarget.Get(); Chosen && Chosen != Current)
+    {
+        static int32_t Logged = 0;
+        if (Logged++ < 200)
+        {
+            UE_LOG(LogAthenaBots, Log, TEXT("Air Royale bots: %s heads for %s (%s%d%s), %.0f m away at %.0f up, plane at %.0f%%"), *BotName, *Chosen->GetName(), Chosen->IsHealth() ? L"medkit " : L"chest of rarity ", Chosen->GetChestRarity(),
+                Chosen->IsFalling() ? L", still falling" : L"", (LocationOf(Chosen) - Position).Size() / 100.0f, LocationOf(Chosen).Z, HealthPart * 100.0f);
         }
     }
 #endif
@@ -5250,7 +5288,7 @@ void FCoreAthenaBotController::UpdateFlightEnemy(AFortAthenaVehicle* Plane, cons
         }
         // The close ones, those ahead, and the one it already has.
         const float Off = FMath::Abs(AngleDelta(Heading.Rotation().Yaw, To.Rotation().Yaw));
-        const float Cost = (Distance * (0.6f + 0.4f * Off / 180.0f)) * (Other == Current ? 0.6f : 1.0f);
+        const float Cost = (Distance * (0.6f + 0.4f * Off / 180.0f)) * (Other == Current ? (bFlightChasing ? 0.3f : 0.6f) : 1.0f);
         if (Cost < Best && IsEnemy(Other) && Sees(Other))
         {
             Best = Cost;
@@ -5261,7 +5299,7 @@ void FCoreAthenaBotController::UpdateFlightEnemy(AFortAthenaVehicle* Plane, cons
     {
         FlightEnemySeen = Now;
     }
-    else if (Current && Now - FlightEnemySeen < 1.5f && !Current->IsPendingKill())
+    else if (Current && Now - FlightEnemySeen < (bFlightChasing ? 5.0f : 1.5f) && !Current->IsPendingKill())
     {
         return;
     }
@@ -5270,8 +5308,8 @@ void FCoreAthenaBotController::UpdateFlightEnemy(AFortAthenaVehicle* Plane, cons
         if (Current && Now > FlightChaseUntil + 8.0f)
         {
             // It lost patience a while ago: maybe once more.
-            bFlightChase = PilotSkill > 0.35f && FMath::FRand() < 0.2f + 0.7f * PilotSkill;
-            FlightChaseUntil = Now + RandomRange(10.0f, 22.0f);
+            bFlightChase = FMath::FRand() < 0.5f + 0.5f * PilotSkill;
+            FlightChaseUntil = Now + FlightChaseTime();
         }
         return;
     }
@@ -5280,13 +5318,31 @@ void FCoreAthenaBotController::UpdateFlightEnemy(AFortAthenaVehicle* Plane, cons
     {
         return;
     }
-    // The time it takes to notice it, and whether this pilot goes after it: the good ones mostly do, the beginners never.
+    // The time it takes to notice it, and whether this pilot goes after it: the good ones do, the beginners half the time.
     FlightFireFrom = Now + RandomRange(0.3f, 0.6f) + 1.0f * (1.0f - PilotSkill);
-    bFlightChase = PilotSkill > 0.35f && FMath::FRand() < 0.2f + 0.7f * PilotSkill;
-    FlightChaseUntil = Now + RandomRange(10.0f, 22.0f);
+    bFlightChasing = false;
+    bFlightChase = FMath::FRand() < 0.5f + 0.5f * PilotSkill;
+    FlightChaseUntil = Now + FlightChaseTime();
     FlightAimVelocity = Found->GetVelocity();
     FlightAimPoint = LocationOf(Found);
 #endif
+}
+
+float FCoreAthenaBotController::FlightChaseTime() const
+{
+    // The good ones until it is shot down or out of sight, the average ones half a minute, the beginners give up soon.
+    return PilotSkill > 0.8f ? 600.0f : PilotSkill > 0.35f ? RandomRange(24.0f, 36.0f) : RandomRange(8.0f, 13.0f);
+}
+
+bool FCoreAthenaBotController::IsFlightEnemyCrowded() const
+{
+    int32_t Chasers = 0;
+    for (const auto& Bot : Manager->GetPlayerBots())
+    {
+        const FCoreAthenaBotController* const Other = Bot.Get();
+        Chasers += Other != this && Other->State == ECoreAthenaBotState::Flying && Other->bFlightChasing && Other->FlightEnemy.Get() == FlightEnemy.Get() ? 1 : 0;
+    }
+    return Chasers >= 2;
 }
 
 void FCoreAthenaBotController::AimAtFlightEnemy(const FVector& From, float ProjectileSpeed, float DeltaSeconds)
@@ -5312,7 +5368,9 @@ bool FCoreAthenaBotController::HoldsFlightTrigger(float Now)
     if (Now >= FlightTriggerUntil)
     {
         bFlightTrigger = !bFlightTrigger;
-        FlightTriggerUntil = Now + (bFlightTrigger ? RandomRange(0.8f, 1.4f) + 0.8f * PilotSkill : RandomRange(0.5f, 1.1f) + 0.8f * (1.0f - PilotSkill));
+        // Behind an enemy it keeps firing.
+        FlightTriggerUntil = Now + (bFlightChasing ? (bFlightTrigger ? RandomRange(1.8f, 3.0f) : RandomRange(0.25f, 0.5f) + 0.3f * (1.0f - PilotSkill))
+            : bFlightTrigger ? RandomRange(0.8f, 1.4f) + 0.8f * PilotSkill : RandomRange(0.5f, 1.1f) + 0.8f * (1.0f - PilotSkill));
     }
     return bFlightTrigger;
 }
@@ -5413,6 +5471,7 @@ void FCoreAthenaBotController::FireFromWing(AFortAthenaVehicle* Plane, float Now
     if (bFlightGunInHand)
     {
         // It was the pilot: its own gun again.
+        bFlightChasing = false;
         bFlightGunInHand = false;
         FlightGun = nullptr;
         EquippedWeapon = nullptr;
@@ -5481,6 +5540,11 @@ void FCoreAthenaBotController::FireFromWing(AFortAthenaVehicle* Plane, float Now
     const float Around = RandomRange(0.0f, 6.2831853f);
     const FRotator Aim = To.Rotation();
     PlayFireMontage();
+    static int32_t Logged = 0;
+    if (Logged++ < 30)
+    {
+        UE_LOG(LogAthenaBots, Log, TEXT("Air Royale bots: %s fires its %s from the wing at %s, %.0f m away"), *BotName, *NameOf(Held.WeaponDefinition), *Enemy->GetName(), Distance / 100.0f);
+    }
     FireFlightShot(Plane, Weapon, Eye, FRotator(Aim.Pitch + Out * FMath::Sin(Around), Aim.Yaw + Out * FMath::Cos(Around), 0.0f).Vector(), Held.ProjectileSpeed, FMath::Max(Held.Pellets / 2, 1), Now);
 #endif
 }
@@ -5518,7 +5582,16 @@ void FCoreAthenaBotController::FireFlightShot(AFortAthenaVehicle* Plane, AFortWe
         }
     }
     const FVector Impact = From + Direction * Distance;
-    PlayWeaponFireCue(Weapon, Impact);
+    // A gun without bullets of its own shows its shot as on foot (FireShot): the tracer comes with the batch.
+    const bool bHeldFireCue = UsesPersistentFireFX(Weapon);
+    if (bProjectile || bHeldFireCue)
+    {
+        PlayWeaponFireCue(Weapon, Impact);
+    }
+    if (!bProjectile && !PlayBatchedDamageCues(Weapon, From, Impact, nullptr, !bHeldFireCue) && !bHeldFireCue)
+    {
+        PlayWeaponFireCue(Weapon, Impact);
+    }
     FlightShotsUnderWay.Add(Shot);
     ResolveFlightShots(Now);
 #endif
@@ -5572,7 +5645,10 @@ void FCoreAthenaBotController::ResolveFlightShots(float Now)
             bApplied |= ApplyWeaponDamageEffect(reinterpret_cast<UObject*>(Target), Weapon, false, &Shot.From);
         }
         ++FlightHits;
-        static int32_t Logged = 0;
+        // The guns fired from the wings have lines of their own: the planes' come first and use theirs up.
+        static int32_t LoggedPlane = 0;
+        static int32_t LoggedWing = 0;
+        int32_t& Logged = bFlightGunInHand ? LoggedPlane : LoggedWing;
         static int32_t LoggedNothing = 0;
         const float After = Target->IsPendingKill() ? 0.0f : Target->GetHealth();
         if (After < Before - 0.5f ? Logged++ < 40 : LoggedNothing++ < 10)
@@ -5701,18 +5777,20 @@ void FCoreAthenaBotController::FlyPlane(AFortAthenaVehicle* Plane, float Now, fl
         FlightStuckTime = 0.0f;
         FlightLastPosition = Position;
         FlightHealth = Health;
-        FlightMaxHealth = FMath::Max(Health, 1.0f);
+        FlightMaxHealth = 1.0f;
         NextFlightTrace = 0.0f;
         FlightDodgeUntil = 0.0f;
         NextFlightGunTry = Now + 1.5f;
         BoostUntil = 0.0f;
-        BoostReady = Now + RandomRange(4.0f, 12.0f);
+        BoostReady = Now + RandomRange(1.0f, 4.0f);
         // The plane's own speeds; Core's where the build doesn't tell them.
         const float Top = Doghouse ? Doghouse->GetTopSpeedKmh() : 0.0f;
         const float BoostTop = Doghouse ? static_cast<float>(Doghouse->BoostTopSpeedKmh) : 0.0f;
+        FlightHealthPart = 1.0f;
+        bFlightChasing = false;
         const float TopSpeed = (Top > 50.0f && Top < 300.0f ? Top : 100.0f) / 0.036f;
         PilotSpeed = TopSpeed * PilotPace;
-        PilotBoostSpeed = FMath::Max(BoostTop > 50.0f && BoostTop < 400.0f ? BoostTop / 0.036f : 0.0f, PilotSpeed * 1.35f);
+        PilotBoostSpeed = FMath::Max(BoostTop > 50.0f && BoostTop < 400.0f ? BoostTop / 0.036f : 0.0f, PilotSpeed * 1.1f);
         // Two pilots whose plane didn't follow the controls, and none whose plane did: the next ones don't lose their first
         // seconds finding out.
         FlightMode = !AFortPlayerPawn::HasVehicleInputState() || !AFortAthenaDoghouseVehicle::HasControlState() || (Sky.InputFailures >= 2 && Sky.InputSuccesses == 0) ? EFlightMode::Velocity : EFlightMode::Input;
@@ -5780,12 +5858,15 @@ void FCoreAthenaBotController::FlyPlane(AFortAthenaVehicle* Plane, float Now, fl
         FlightDangerUntil = Now + 4.0f;
     }
     FlightHealth = Health;
-    FlightMaxHealth = FMath::Max(FlightMaxHealth, Health);
+    // A pilot may take over a damaged plane: whole is what the healthiest one had.
+    Sky.PlaneHealth = FMath::Max(Sky.PlaneHealth, Health);
+    FlightMaxHealth = FMath::Max(FlightMaxHealth, Sky.PlaneHealth);
+    FlightHealthPart = Health / FlightMaxHealth;
     const bool bDanger = Now < FlightDangerUntil;
     if (Now >= NextFlightTarget)
     {
         NextFlightTarget = Now + 0.5f;
-        PickFlightTarget(Position, Heading, Center, Radius, Ceiling, Health / FlightMaxHealth, Now);
+        PickFlightTarget(Position, Heading, Center, Radius, Ceiling, FlightHealthPart, Now);
     }
 
     // Where to: an upgrade, else around the circle, inside it.
@@ -5804,15 +5885,36 @@ void FCoreAthenaBotController::FlyPlane(AFortAthenaVehicle* Plane, float Now, fl
     bool bLevelIn = false;
     AAthenaGoosePickup* Target = bOutside ? nullptr : FlightTarget.Get();
     float TargetDistance = Target ? Dist2D(Position, LocationOf(Target)) : 0.0f;
-    // A good pilot leaves an upgrade that is still far for an enemy, but not a medkit the plane needs.
     UpdateFlightEnemy(Plane, Position, Heading, 22000.0f, Now);
     AFortAthenaVehicle* const Enemy = FlightEnemy.Get();
     const FVector EnemyAt = Enemy ? LocationOf(Enemy) : FVector();
     const float EnemyDistance = Enemy ? (EnemyAt - Position).Size() : 0.0f;
-    const bool bNeedsHealth = Health < FlightMaxHealth * 0.45f;
-    const bool bChase = Enemy && bFlightChase && Now < FlightChaseUntil && !bOutside && !bOver && !bNeedsHealth && Dist2D(EnemyAt, Center) < Radius * 0.95f && (!Target || TargetDistance > 7000.0f);
+    // An enemy in sight is chased. A medkit goes before it under half the plane's health; it, or an epic or legendary chest,
+    // also goes before a chase that hasn't begun.
+    const bool bRepair = Target && Target->IsHealth() && FlightHealthPart < 0.5f;
+    const bool bWorthMore = Target && (Target->IsHealth() ? FlightHealthPart < 0.8f : Target->GetChestRarity() >= 3);
+    const bool bCanChase = Enemy && !Enemy->IsPendingKill() && bFlightChase && Now < FlightChaseUntil && !bOutside && !bOver && !bRepair && Dist2D(EnemyAt, Center) < Radius * 0.95f;
+    if (!bCanChase)
+    {
+        bFlightChasing = false;
+    }
+    else if (!bFlightChasing && !bWorthMore && !(Target && TargetDistance < 4000.0f) && !IsFlightEnemyCrowded())
+    {
+        bFlightChasing = true;
+        FlightChaseUntil = Now + FlightChaseTime();
+        static int32_t Logged = 0;
+        if (Logged++ < 60)
+        {
+            UE_LOG(LogAthenaBots, Log, TEXT("Air Royale bots: %s goes after %s, %.0f m away, for %.0f s at most"), *BotName, *Enemy->GetName(), EnemyDistance / 100.0f, FlightChaseUntil - Now);
+        }
+    }
+    // One right on its way is taken in passing.
+    const bool bInPassing = Target && Target->IsDeployed() && TargetDistance < 3000.0f && FMath::Abs(AngleDelta(HeadingYaw, Direction2D(Position, LocationOf(Target)).Rotation().Yaw)) < 20.0f;
+    const bool bChase = bFlightChasing && !bInPassing;
     if (bChase)
     {
+        // The upgrade is still its own afterwards.
+        FlightTargetUntil = FMath::Max(FlightTargetUntil, Now + 25.0f);
         Target = nullptr;
     }
     if (Target)
@@ -5823,8 +5925,12 @@ void FCoreAthenaBotController::FlyPlane(AFortAthenaVehicle* Plane, float Now, fl
         const float TurnRadius = Speed / (FMath::Max(PilotTurn, 60.0f) * 3.1415926535897932f / 180.0f);
         const bool bPast = FMath::Abs(AngleDelta(HeadingYaw, SpotYaw)) > 50.0f && TargetDistance < TurnRadius * 1.8f;
         WantedYaw = bPast ? HeadingYaw : SpotYaw;
-        // Down (or up) to it in time to fly level into it.
-        if (TargetDistance < 6000.0f + FMath::Abs(Spot.Z - Position.Z) * 2.5f || Spot.Z > Position.Z)
+        // Down (or up) to it in time to fly level into it. One that still falls is waited for higher up.
+        if (Target->IsFalling())
+        {
+            WantedYaw = TargetDistance < 6000.0f ? FlightYaw + PilotSide * 40.0f : SpotYaw;
+        }
+        else if (TargetDistance < 6000.0f + FMath::Abs(Spot.Z - Position.Z) * 2.5f || Spot.Z > Position.Z)
         {
             bLevelIn = true;
             Height = Spot.Z;
@@ -5838,7 +5944,7 @@ void FCoreAthenaBotController::FlyPlane(AFortAthenaVehicle* Plane, float Now, fl
         const FVector EnemyVelocity = Enemy->GetVelocity();
         const float EnemySpeed = EnemyVelocity.Size();
         const FVector Tail = EnemySpeed > 300.0f ? EnemyAt - EnemyVelocity * (FMath::Min(EnemyDistance * 0.35f, 3000.0f) / EnemySpeed) : EnemyAt;
-        const FVector Point = EnemyDistance > 5000.0f ? Tail : FlightAimPoint;
+        const FVector Point = EnemyDistance > 7000.0f ? Tail : FlightAimPoint;
         WantedYaw = Direction2D(Position, Point).Rotation().Yaw;
         ChaseDistance = FMath::Max(Dist2D(Position, Point), 500.0f);
         Height = Point.Z;
@@ -5886,24 +5992,24 @@ void FCoreAthenaBotController::FlyPlane(AFortAthenaVehicle* Plane, float Now, fl
     }
     FirePlaneGun(Plane, Position, Attitude.Vector(), Now, DeltaSeconds);
 
-    // The boost: out of the storm, out of trouble, towards an upgrade, and now and then for nothing. A beginner often doesn't
-    // think of it when it would help, and spends it for nothing instead.
+    // The boost: out of the storm, out of trouble, towards an upgrade, behind an enemy, and now and then for nothing. A
+    // beginner thinks of it a little later.
     const float Turning = FMath::Abs(AngleDelta(HeadingYaw, WantedYaw));
     if (Now >= NextBoostThought)
     {
         NextBoostThought = Now + 1.0f;
         if (Now >= BoostReady && (!bDodging || bOutside) && Turning < 40.0f)
         {
-            const bool bUseful = bOutside || bOver || bDanger || (Target && TargetDistance > 7000.0f && Turning < 15.0f) || (bChase && EnemyDistance > 9000.0f && Turning < 20.0f);
-            if (FMath::FRand() < (bUseful ? 0.3f + 0.6f * PilotSkill : 0.05f - 0.03f * PilotSkill))
+            const bool bUseful = bOutside || bOver || bDanger || (Target && TargetDistance > 4500.0f) || (bChase && EnemyDistance > 3500.0f);
+            if (FMath::FRand() < (bUseful ? 0.6f + 0.4f * PilotSkill : 0.2f))
             {
                 ++FlightBoosts;
-                BoostUntil = Now + RandomRange(2.0f, 3.5f);
-                BoostReady = BoostUntil + RandomRange(7.0f, 14.0f);
+                BoostUntil = Now + RandomRange(2.5f, 4.0f);
+                BoostReady = BoostUntil + RandomRange(3.0f, 6.0f);
             }
         }
     }
-    if ((bDodging && Turning > 25.0f) || Turning > 70.0f || (Target && TargetDistance < 4000.0f))
+    if ((bDodging && Turning > 25.0f) || Turning > 70.0f || (Target && TargetDistance < 2500.0f))
     {
         BoostUntil = FMath::Min(BoostUntil, Now);
     }
@@ -5976,17 +6082,17 @@ void FCoreAthenaBotController::FlyPlane(AFortAthenaVehicle* Plane, float Now, fl
         // The rates ease in: a rider's camera is fixed to the plane, and every step of them shows as a jerk.
         // Onto an upgrade every pilot flies with care: it turns tighter and slows down until it is lined up.
         const bool bApproach = Target && TargetDistance < 12000.0f;
-        const float Turn = bDodging || bApproach ? FMath::Max(PilotTurn, 60.0f) : PilotTurn;
-        const float Ease = FMath::Min((bDodging ? 6.0f : bApproach ? 5.0f : 3.0f) * DeltaSeconds, 1.0f);
-        const float Gain = bDodging || bApproach ? 2.0f : 1.2f;
+        const float Turn = bDodging || bApproach ? FMath::Max(PilotTurn, 65.0f) : PilotTurn;
+        const float Ease = FMath::Min((bDodging ? 6.0f : 5.0f) * DeltaSeconds, 1.0f);
+        const float Gain = bDodging || bApproach || bChase ? 2.2f : 1.6f;
         FlightYawRate += (FMath::Clamp(AngleDelta(FlightYaw, WantedYaw) * Gain, -Turn, Turn) - FlightYawRate) * Ease;
-        FlightPitchRate += (FMath::Clamp((WantedPitch - FlightPitch) * Gain, -45.0f, 45.0f) - FlightPitchRate) * Ease;
-        // No closer to the enemy it follows than its guns need.
-        const float Pace = bApproach && Turning > 20.0f ? 0.72f : bChase && EnemyDistance < 4000.0f ? 0.8f : 1.0f;
-        const float WantedRoll = FMath::Clamp(FlightYawRate / PilotTurn, -1.2f, 1.2f) * 40.0f;
+        FlightPitchRate += (FMath::Clamp((WantedPitch - FlightPitch) * Gain, -60.0f, 60.0f) - FlightPitchRate) * Ease;
+        // Close behind the enemy it follows, at that one's speed.
+        const float Pace = bApproach && TargetDistance < 5000.0f && Turning > 35.0f ? 0.8f : bChase && EnemyDistance < 2500.0f ? FMath::Clamp(Enemy->GetVelocity().Size() / FMath::Max(PilotSpeed, 1.0f), 0.65f, 1.0f) : 1.0f;
+        const float WantedRoll = FMath::Clamp(FlightYawRate / PilotTurn, -1.2f, 1.2f) * 50.0f;
         FlightYaw = AngleDelta(0.0f, FlightYaw + FlightYawRate * DeltaSeconds);
         FlightPitch = FMath::Clamp(FlightPitch + FlightPitchRate * DeltaSeconds, -45.0f, 50.0f);
-        FlightRoll += AngleDelta(FlightRoll, WantedRoll) * FMath::Min(2.0f * DeltaSeconds, 1.0f);
+        FlightRoll += AngleDelta(FlightRoll, WantedRoll) * FMath::Min(3.0f * DeltaSeconds, 1.0f);
         FlightSpeed += FMath::Clamp((bBoost ? PilotBoostSpeed : PilotSpeed * Pace) - FlightSpeed, -1200.0f * DeltaSeconds, 1800.0f * DeltaSeconds);
         const FRotator Wanted(FlightPitch, FlightYaw, FlightRoll);
         const FVector Forward = Wanted.Vector();
@@ -6040,7 +6146,7 @@ void FCoreAthenaBotController::FlyPlane(AFortAthenaVehicle* Plane, float Now, fl
             UE_LOG(LogAthenaBots, Log, TEXT("Air Royale bots: %s flies %s at (%.0f, %.0f, %.0f), %.0f m over the ground, ceiling %.0f, %.0f km/h, engine %s, %.0f m from the centre of %s of %.0f m%s, by %s, plane health %.0f, %d boosts, %d upgrades, %d shots, %d hits%s"),
                 *BotName, *Plane->GetName(), Position.X, Position.Y, Position.Z, (Position.Z - FlightGroundNear) / 100.0f, Ceiling, Speed * 0.036f, Doghouse && Doghouse->IsEngineOn() ? L"on" : L"off", Away / 100.0f,
                 bZone ? L"the circle" : L"the island (no circle yet)", Radius / 100.0f, bOutside ? L" (outside it)" : L"", FlightMode == EFlightMode::Input ? L"the controls" : FlightMode == EFlightMode::Velocity ? L"its velocity" : L"its position",
-                Health, FlightBoosts, FlightPickups, FlightShots, FlightHits, Target ? L", going for one" : bChase ? L", after an enemy" : L"");
+                Health, FlightBoosts, FlightPickups, FlightShots, FlightHits, bChase ? L", after an enemy" : Target ? (Target->IsHealth() ? L", going for a medkit" : L", going for a chest") : L"");
         }
     }
 #endif

@@ -8,6 +8,7 @@
 #include "Athena/FortPlayerControllerAthena.h"
 #include "Athena/FortPlayerStateAthena.h"
 #include "Creative/FortVolume.h"
+#include "Engine/World.h"
 #include "Finder.h"
 #include "FortKismetLibrary.h"
 #include "FortTeamInfo.h"
@@ -277,6 +278,30 @@ FFortMutatorIterator& FFortMutatorIterator::operator++()
     return *this;
 }
 
+#if WITH_SERVER_CODE
+struct FStartingItem
+{
+    TWeakObjectPtr<AFortAthenaMutator> Mutator;
+    UFortWorldItemDefinition* ItemDefinition = nullptr;
+    int32_t Count = 0;
+};
+static TArray<FStartingItem> StartingItems;
+#endif
+
+void AFortAthenaMutator::GiveStartingItemsToBot(FCoreAthenaBotController* Bot)
+{
+#if WITH_SERVER_CODE
+    for (const FStartingItem& Item : StartingItems)
+    {
+        const AFortAthenaMutator* const Mutator = Item.Mutator.Get();
+        if (Bot && Mutator && !Mutator->IsPendingKill())
+        {
+            Bot->GiveGrantedItem(Item.ItemDefinition, Item.Count);
+        }
+    }
+#endif
+}
+
 int32_t AFortAthenaMutator::GiveItemToAllPlayers(UFortWorldItemDefinition* ItemDefinition, int32_t Count) const
 {
 #if WITH_SERVER_CODE
@@ -286,6 +311,15 @@ int32_t AFortAthenaMutator::GiveItemToAllPlayers(UFortWorldItemDefinition* ItemD
         return 0;
     }
     int32_t Given = 0;
+    const AFortGameStateAthena* const GameState = Cast<AFortGameStateAthena>(reinterpret_cast<UObject*>(GetWorld()->GetGameState()));
+    if (GameState && GameState->GamePhase == EAthenaGamePhase::GetAircraft())
+    {
+        FStartingItem Item;
+        Item.Mutator = const_cast<AFortAthenaMutator*>(this);
+        Item.ItemDefinition = ItemDefinition;
+        Item.Count = Count;
+        StartingItems.Add(Item);
+    }
     // The big team glider: ApplyGadgetData gives a gadget nothing (no charges, no ability) without a pawn, so it isn't
     // given to a player on the bus where ApplyInventoryGadgetData can't do it with the next pawn.
     const UFortGadgetItemDefinition* const Gadget = Cast<UFortGadgetItemDefinition>(ItemDefinition);

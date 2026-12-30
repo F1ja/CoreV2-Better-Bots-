@@ -844,6 +844,9 @@ private:
     bool HoldsFlightTrigger(float Now);
     void FireFlightShot(AFortAthenaVehicle* Plane, AFortWeapon* Weapon, const FVector& From, const FVector& Direction, float ProjectileSpeed, int32_t Pellets, float Now);
     void ResolveFlightShots(float Now);
+    // How long this pilot stays behind an enemy, and whether two others already do.
+    float FlightChaseTime() const;
+    bool IsFlightEnemyCrowded() const;
     // The floating upgrade worth flying to: the closest, medkits first once the plane is damaged.
     void PickFlightTarget(const FVector& Position, const FVector& Heading, const FVector& Center, float Radius, float Ceiling, float HealthPart, float Now);
     void FreeFalling(float Now);
@@ -1718,6 +1721,8 @@ private:
     TWeakObjectPtr<AAthenaGoosePickup> FlightSkipped;
     float NextFlightTarget = 0.0f;
     float FlightTargetUntil = 0.0f;
+    // Where the plane is worth taking a medkit to: the part of its health it has left.
+    float FlightHealthPart = 1.0f;
     float FlightSkippedUntil = 0.0f;
     float NextBoostThought = 0.0f;
     float BoostUntil = 0.0f;
@@ -1741,7 +1746,9 @@ private:
     };
     TArray<FFlightShot> FlightShotsUnderWay;
     TWeakObjectPtr<AFortAthenaVehicle> FlightEnemy;
+    // Whether it would go after this enemy, and whether it is doing so.
     bool bFlightChase = false;
+    bool bFlightChasing = false;
     bool bFlightTrigger = false;
     bool bFlightGunInHand = false;
     float NextFlightEnemy = 0.0f;

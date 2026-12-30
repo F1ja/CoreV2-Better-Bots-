@@ -32,6 +32,8 @@ class UFortWorldItemDefinition;
 // AFortGameplayMutator, so this derives from its AInfo. The playlist's modifiers spawn its subclasses. Those that change
 // the game state's answers (bMutatesGameState) are in AFortGameStateAthena's GameplayMutators, and the game state's code
 // asks each of them through its FortGameStateAthena_* virtuals.
+class FCoreAthenaBotController;
+
 class AFortAthenaMutator : public AInfo
 {
     DefineUnrealClass(AFortAthenaMutator, FortniteGame)
@@ -124,6 +126,8 @@ public:
     // Core's: Count of ItemDefinition to each player still in the match (the game mode's AlivePlayers) and each of
     // Core's player bots, for the give-items mutators. Returns the players given it.
     int32_t GiveItemToAllPlayers(UFortWorldItemDefinition* ItemDefinition, int32_t Count) const;
+    // What GiveItemToAllPlayers has handed out since the aircraft phase began, for a bot whose warmup items are taken after it.
+    static void GiveStartingItemsToBot(FCoreAthenaBotController* Bot);
 };
 
 // The game's own loop over the mutators that may have a say about an actor, for the calls of it that went with the
