@@ -7,10 +7,12 @@
 #include "Reflection.h"
 #include "StructArray.h"
 #include "UObject/NameTypes.h"
+#include "UObject/Stack.h"
 
 #include <cstring>
 
 class UClass;
+class UFortWeaponItemDefinition;
 class UWorld;
 
 // What a floating upgrade looks like for one loot table (GoosePickup_C's DisplayData: the chest's colour per rarity,
@@ -19,6 +21,13 @@ struct FGooseDisplayData
 {
     DefineMovedUnrealStruct(FGooseDisplayData, GooseRuntime, FortniteGame)
     DefineUProperty(FName, LootTableName)
+};
+
+// GoosePickup_C's WeaponTierData: the players' own weapons by tier.
+struct FGooseWeaponTierData
+{
+    DefineMovedUnrealStruct(FGooseWeaponTierData, GooseRuntime, FortniteGame)
+    DefineUProperty(TArray<UFortWeaponItemDefinition*>, WeaponItemDefinitions)
 };
 
 // The pickup the mutator's timer asks for (8.40 CL-6005771, built by 0xFE2B60 and handed with the world to the
@@ -81,4 +90,19 @@ public:
     static AAthenaGoosePickup* SpawnGoosePickup(UWorld* World, const FGoosePickupSpawnInfo& Info);
 
     void OnRep_DisplayIndex();
+
+    // The chests also upgrade a weapon of each rider of the plane that takes them (AFortAthenaMutator_Goose::UpgradeWeapons).
+    // Core's: 8.51's OnCollide only gives the plane its guns, and the weapons in WeaponTierData never came. A plane or one
+    // of its riders touched the chest: whether it was taken is known once the game has dealt with it.
+    void NoteTouched(AActor* Other);
+    // The weapon Weapon becomes in a chest of Rarity (EFortRarity: 0 common to 4 legendary), the best one up to it. Null
+    // where there is none better than it.
+    UFortWeaponItemDefinition* GetUpgradedWeapon(UFortWeaponItemDefinition* Weapon, uint8_t Rarity);
+
+private:
+    DefineUStructArrayProperty(FGooseWeaponTierData, WeaponTierData)
+    // The chest's rarity from its loot table's name (Loot_SkyChest_C to _SR), -1 for the medkit.
+    int32_t GetChestRarity() const;
+    void BindTouched();
+    DECLARE_FUNCTION(execOnTouched);
 };

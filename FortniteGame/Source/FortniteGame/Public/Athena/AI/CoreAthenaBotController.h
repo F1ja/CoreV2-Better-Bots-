@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Templates/Function.h"
 #include "Containers/Array.h"
 #include "Containers/Map.h"
 #include "Containers/UnrealString.h"
@@ -515,6 +516,8 @@ struct FCoreAthenaBotWeapon
     // A playlist's weapon whose magazine refills without ammo (the Swap mutator's ItemsWithInfiniteAmmo, as its
     // FortGameStateAthena_ShouldHaveInfiniteAmmo answers for a player's weapon).
     bool bInfiniteAmmo = false;
+    // What it was before Air Royale's chests upgraded it, null for a weapon they didn't.
+    UFortWeaponItemDefinition* FirstDefinition = nullptr;
 };
 
 // A healing or shield item (21.40's UFortAthenaAIBotEvaluator_Heal uses them), from its fire ability's blueprint
@@ -637,6 +640,10 @@ public:
     // The weapon an ability gives whoever has it (UFortGameplayAbility::EquipAbilityWeapon), for a bot: Air Royale's planes
     // give their pilot the guns this way, better ones with each upgrade.
     void NoteAbilityWeapon(UFortWeaponItemDefinition* Definition);
+    // Air Royale's chests, as for a player (AFortAthenaMutator_Goose::UpgradeWeapons): Upgrade gives the better weapon, null
+    // for none. ResetUpgradedWeapons: a new life starts with the first ones.
+    void UpgradeWeakestWeapon(TFunctionRef<UFortWeaponItemDefinition*(UFortWeaponItemDefinition*)> Upgrade, int32_t Rounds);
+    void ResetUpgradedWeapons();
     // The bot's team's score and place onto its player state (TeamScore, TeamScorePlacement), as the game mode's team
     // score update gives a player's (CoreV2 #953).
     void TakeTeamScore();
@@ -1010,6 +1017,7 @@ private:
     // Where a weapon found on the floor would go: -1 a free slot, an index the weapon it replaces, -2 not wanted.
     int32_t WeaponSlotFor(UFortWeaponItemDefinition* Definition, int32_t LoadedAmmo) const;
     void EquipWeapon(int32_t Index);
+    void ReplaceWeapon(int32_t Index, UFortWeaponItemDefinition* Definition, UFortWeaponItemDefinition* First);
     // The held weapon's reload: its stats row's ReloadTime (less for a partial individual-bullet reload).
     void StartReload(float Now);
     void CancelReload();

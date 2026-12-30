@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "Athena/Mutators/FortAthenaMutator_Goose.h"
+#include "Athena/AI/CoreAthenaBotManager.h"
 #include "Athena/AthenaGoosePickup.h"
 #include "Athena/FortAthenaVehicle.h"
 #include "Athena/FortGameModeAthena.h"
@@ -9,14 +10,21 @@
 #include "Containers/Set.h"
 #include "Engine/World.h"
 #include "Finder.h"
+#include "FortKismetLibrary.h"
 #include "Hooks.h"
+#include "Items/FortInventory.h"
+#include "Items/FortItem.h"
+#include "Items/FortItemDefinition.h"
 #include "Kismet/GameplayStatics.h"
 #include "Log.h"
 #include "Logging/LogMacros.h"
 #include "Math/Transform.h"
+#include "Math/UnrealMathUtility.h"
+#include "Player/FortPlayerController.h"
 #include "Templates/Casts.h"
 #include "UObject/Class.h"
 #include "UObject/UnrealType.h"
+#include "Weapons/FortWeapon.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogFort, Log, All);
 CORE_LOG_WITHOUT_EVENT_TAG(LogFort)
@@ -147,6 +155,172 @@ FGoosePickupSpawnInfo* AFortAthenaMutator_Goose::GetPickupSpawnInfoCall(AFortAth
     return Info;
 }
 
+#if WITH_SERVER_CODE
+// A player's weapon that a chest upgraded: the item it is now and what it was at first.
+struct FChestWeapon
+{
+    TWeakObjectPtr<AFortPlayerController> Player;
+    FGuid Item;
+    UFortWeaponItemDefinition* First = nullptr;
+};
+static TArray<FChestWeapon> ChestWeapons;
+
+// The item for one of Weapon, loaded, as the upgrade bench swaps it (ABuildingItemWeaponUpgradeActor). False where the old
+// one stays.
+static bool SwapPlayerWeapon(AFortPlayerController* PlayerController, const FGuid& Item, UFortWeaponItemDefinition* Weapon, bool bHeld, FGuid& OutItem)
+{
+    AFortInventory* const Inventory = PlayerController->WorldInventory;
+    if (!Inventory || UFortKismetLibrary::K2_RemoveItemFromPlayerByGuid(PlayerController, Item, -1, true) <= 0)
+    {
+        return false;
+    }
+    TArray<UFortWorldItem*>& Instances = static_cast<FFortItemList&>(Inventory->Inventory).ItemInstances;
+    const TArray<UFortWorldItem*> Before = Instances;
+    UFortKismetLibrary::K2_GiveItemToPlayer(PlayerController, Weapon, 1, true, 1, true);
+    for (int32_t Index = 0; Index < Instances.Num(); ++Index)
+    {
+        const FFortItemEntry* const Entry = Instances[Index] && !Before.Contains(Instances[Index]) ? &static_cast<const FFortItemEntry&>(Instances[Index]->ItemEntry) : nullptr;
+        if (Entry && static_cast<UFortItemDefinition*>(Entry->ItemDefinition) == Weapon)
+        {
+            OutItem = Entry->ItemGuid;
+            // The client's focus leaves the taken weapon's slot: a weapon in hand is followed by its upgrade.
+            if (bHeld && AFortPlayerController::FindStaticFunction_ClientEquipItem())
+            {
+                PlayerController->ClientEquipItem(OutItem, true);
+            }
+            break;
+        }
+    }
+    return true;
+}
+#endif
+
+void AFortAthenaMutator_Goose::UpgradePlayerWeapon(AFortPlayerController* PlayerController, AFortPawn* Pawn, AAthenaGoosePickup* Chest, uint8_t Rarity)
+{
+#if WITH_SERVER_CODE
+    AFortInventory* const Inventory = PlayerController->WorldInventory;
+    if (!Inventory)
+    {
+        return;
+    }
+    struct FCarried
+    {
+        FGuid Item;
+        UFortWeaponItemDefinition* Weapon = nullptr;
+        UFortWeaponItemDefinition* Upgraded = nullptr;
+        // Ties go to any of them.
+        float Order = 0.0f;
+    };
+    FCarried Chosen;
+    FCarried Weakest;
+    TArray<UFortWorldItem*>& Instances = static_cast<FFortItemList&>(Inventory->Inventory).ItemInstances;
+    for (int32_t Index = 0; Index < Instances.Num(); ++Index)
+    {
+        const FFortItemEntry* const Entry = Instances[Index] ? &static_cast<const FFortItemEntry&>(Instances[Index]->ItemEntry) : nullptr;
+        UFortWeaponRangedItemDefinition* const Weapon = Entry ? Cast<UFortWeaponRangedItemDefinition>(static_cast<UFortItemDefinition*>(Entry->ItemDefinition)) : nullptr;
+        // Not the plane's guns, which are in the pilot's inventory too.
+        if (!Weapon || Weapon->GetName().Find(L"WID_") != 0)
+        {
+            continue;
+        }
+        FCarried Carried;
+        Carried.Item = Entry->ItemGuid;
+        Carried.Weapon = Weapon;
+        Carried.Upgraded = Chest->GetUpgradedWeapon(Weapon, Rarity);
+        Carried.Order = static_cast<float>(Weapon->GetRarity()) + 0.9f * FMath::FRand();
+        if (!Weakest.Weapon || Carried.Order < Weakest.Order)
+        {
+            Weakest = Carried;
+        }
+        if (Carried.Upgraded && (!Chosen.Weapon || Carried.Order < Chosen.Order))
+        {
+            Chosen = Carried;
+        }
+    }
+    bool bUpgraded = false;
+    if (Chosen.Weapon)
+    {
+        AFortWeapon* const Held = Pawn ? static_cast<AFortWeapon*>(Pawn->CurrentWeapon) : nullptr;
+        const bool bHeld = Held && static_cast<FGuid>(Held->ItemEntryGuid) == Chosen.Item;
+        FGuid NewItem;
+        bUpgraded = SwapPlayerWeapon(PlayerController, Chosen.Item, Chosen.Upgraded, bHeld, NewItem);
+        if (bUpgraded)
+        {
+            FChestWeapon* Known = nullptr;
+            ChestWeapons.RemoveAll([](const FChestWeapon& Entry) { return !Entry.Player.Get(); });
+            for (FChestWeapon& Entry : ChestWeapons)
+            {
+                Known = Entry.Player.Get() == PlayerController && Entry.Item == Chosen.Item ? &Entry : Known;
+            }
+            if (Known)
+            {
+                Known->Item = NewItem;
+            }
+            else
+            {
+                FChestWeapon Entry;
+                Entry.Player = PlayerController;
+                Entry.Item = NewItem;
+                Entry.First = Chosen.Weapon;
+                ChestWeapons.Add(Entry);
+            }
+        }
+    }
+    UFortWeaponItemDefinition* const ForAmmo = bUpgraded ? Chosen.Upgraded : Weakest.Weapon;
+    UFortWorldItemDefinition* const Ammo = ForAmmo ? static_cast<TAssetPtr<UFortWorldItemDefinition>&>(ForAmmo->AmmoData).LoadSynchronous() : nullptr;
+    if (Ammo)
+    {
+        UFortKismetLibrary::K2_GiveItemToPlayer(PlayerController, Ammo, ChestAmmo, true);
+    }
+    UE_LOG(LogGooseMutator, Log, TEXT("UpgradeWeapons: %s's chest of rarity %d: %s -> %s, %d %s"), *PlayerController->GetName(), static_cast<int32_t>(Rarity), Weakest.Weapon ? *(Chosen.Weapon ? Chosen.Weapon : Weakest.Weapon)->GetName() : L"no weapon",
+        bUpgraded ? *Chosen.Upgraded->GetName() : L"as it is", Ammo ? ChestAmmo : 0, Ammo ? *Ammo->GetName() : L"rounds");
+#endif
+}
+
+void AFortAthenaMutator_Goose::ResetPlayerWeapons(AFortPlayerController* PlayerController)
+{
+#if WITH_SERVER_CODE
+    for (int32_t Index = ChestWeapons.Num() - 1; PlayerController && Index >= 0; --Index)
+    {
+        if (ChestWeapons[Index].Player.Get() != PlayerController)
+        {
+            continue;
+        }
+        const FChestWeapon Entry = ChestWeapons[Index];
+        ChestWeapons.RemoveAt(Index);
+        FGuid NewItem;
+        // One that was dropped isn't theirs any more.
+        const bool bSwapped = SwapPlayerWeapon(PlayerController, Entry.Item, Entry.First, false, NewItem);
+        UE_LOG(LogGooseMutator, Log, TEXT("ResetPlayerWeapons: %s died, %s is %s"), *PlayerController->GetName(), *Entry.First->GetName(), bSwapped ? L"back" : L"not given back, its upgrade is gone");
+    }
+#endif
+}
+
+void AFortAthenaMutator_Goose::UpgradeWeapons(const TArray<TWeakObjectPtr<AFortPawn>>& Riders, uint8_t Rarity)
+{
+#if WITH_SERVER_CODE
+    UClass* const ChestClass = PickupClass;
+    AAthenaGoosePickup* const Chest = ChestClass ? Cast<AAthenaGoosePickup>(ChestClass->GetDefaultObject()) : nullptr;
+    FCoreAthenaBotManager* const Bots = FCoreAthenaBotManager::Get();
+    for (const TWeakObjectPtr<AFortPawn>& Entry : Riders)
+    {
+        AFortPawn* const Pawn = Entry.Get();
+        if (!Chest || !Pawn || Pawn->bIsDying)
+        {
+            continue;
+        }
+        if (FCoreAthenaBotController* const Bot = Bots ? Bots->FindBot(reinterpret_cast<UObject*>(Pawn)) : nullptr)
+        {
+            Bot->UpgradeWeakestWeapon([Chest, Rarity](UFortWeaponItemDefinition* Weapon) { return Chest->GetUpgradedWeapon(Weapon, Rarity); }, ChestAmmo);
+        }
+        else if (AFortPlayerController* const PlayerController = Cast<AFortPlayerController>(reinterpret_cast<UObject*>(static_cast<AController*>(Pawn->Controller))))
+        {
+            UpgradePlayerWeapon(PlayerController, Pawn, Chest, Rarity);
+        }
+    }
+#endif
+}
+
 void AFortAthenaMutator_Goose::OnPawnDied(AFortPlayerPawnAthena* PlayerPawn)
 {
 #if WITH_SERVER_CODE
@@ -168,6 +342,7 @@ void AFortAthenaMutator_Goose::OnPawnDied(AFortPlayerPawnAthena* PlayerPawn)
     OnFortPlayerDied.RemoveDynamic(this, StaticFunction_OnPawnDied()->GetFName());
 
     AFortPlayerStateAthena* PlayerState = Cast<AFortPlayerStateAthena>(reinterpret_cast<UObject*>(static_cast<APlayerState*>(PlayerPawn->PlayerState)));
+    ResetPlayerWeapons(PlayerState ? Cast<AFortPlayerController>(reinterpret_cast<UObject*>(PlayerState->GetOwner())) : nullptr);
     const uint8_t SquadId = PlayerState ? static_cast<uint8_t>(PlayerState->SquadId) : 0;
     if (!SquadId)
     {

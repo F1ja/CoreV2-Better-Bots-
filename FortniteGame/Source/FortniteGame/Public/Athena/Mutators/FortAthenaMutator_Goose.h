@@ -56,6 +56,10 @@ struct FPlaneSquadInfoArray : public FFastArraySerializer
 // (PlaneSpawnOffsetFromPreviouslySpawnedPlane) as settings. 15.10 (CL-15014719) no longer reflects OnPlaylistLoaded and
 // OnGamePhaseChanged: they are overrides of the mutator base's (0xF6A150, slot 0x1D6; 0xF699F0, slot 0x1D4). SpawnPlane
 // (0xF6B220) is as stripped as before, and of the pickup timer's spawn (0xF6B3A0) not even the call is left.
+class AAthenaGoosePickup;
+class AFortPawn;
+class AFortPlayerController;
+
 class AFortAthenaMutator_Goose : public AInfo
 {
     DefineMovedUnrealClass(AFortAthenaMutator_Goose, GooseRuntime, FortniteGame)
@@ -96,6 +100,10 @@ public:
     // The game mode's tick makes the squads' entries from the player controllers, which a bot's isn't: a squad of bots had
     // none, so no planes and no respawn.
     void AddSquad(uint8_t SquadId);
+    // A chest's other half: the weakest weapon each rider carries becomes the one of the chest's rarity, with
+    // ChestAmmo rounds for it. Only the rounds where none can be better. Kept until the rider dies.
+    void UpgradeWeapons(const TArray<TWeakObjectPtr<AFortPawn>>& Riders, uint8_t Rarity);
+    static constexpr int32_t ChestAmmo = 100;
     // One of the squad's planes is gone.
     void TakePlane(uint8_t SquadId, const FString& Who);
 
@@ -105,6 +113,10 @@ public:
     static void HookNatives();
 
 private:
+    void UpgradePlayerWeapon(AFortPlayerController* PlayerController, AFortPawn* Pawn, AAthenaGoosePickup* Chest, uint8_t Rarity);
+    // A dead player's upgraded weapons are the ones they started with again.
+    static void ResetPlayerWeapons(AFortPlayerController* PlayerController);
+
     // Core's, for builds without PlaneSpawnOffsetFromPreviouslySpawnedPlane: how far apart the sleeping planes are parked
     // along X. They keep only the search for the furthest one (from PlaneSpawnLocation), not the step past it.
     static constexpr float SleepingPlaneSpacing = 1500.0f;

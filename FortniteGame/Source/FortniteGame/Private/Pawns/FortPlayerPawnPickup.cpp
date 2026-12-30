@@ -1,4 +1,5 @@
 #include "pch.h"
+#include "Athena/AthenaGoosePickup.h"
 #include "Pawns/FortPlayerPawn.h"
 #include "Athena/AI/CoreAthenaBotController.h"
 #include "Athena/FortPlayerControllerAthena.h"
@@ -413,6 +414,12 @@ void AFortPlayerPawnAthena::OnCapsuleBeginOverlap(UPrimitiveComponent* Overlappe
     {
         bReached = true;
         UE_LOG(LogFortPickup, Log, TEXT("Pickup: auto pickup: the first capsule overlap reached Core (%s overlapped %s)"), *GetName(), OtherActor ? *OtherActor->GetName() : L"None");
+    }
+
+    // Air Royale's chests: a rider's capsule reaches them with its plane.
+    if (OtherActor && AAthenaGoosePickup::StaticClass() && OtherActor->IsA(AAthenaGoosePickup::StaticClass()))
+    {
+        static_cast<AAthenaGoosePickup*>(OtherActor)->NoteTouched(reinterpret_cast<AActor*>(this));
     }
 
     // 1.8.1's, step by step (0x42A570). Only on the server: the console variable must be on, and the pawn not down.

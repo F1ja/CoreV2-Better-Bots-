@@ -4884,6 +4884,7 @@ void FCoreAthenaBotController::BoardPlane(float Now)
     bFlightPawn = true;
     FlightPlane = Plane;
     FlightGunDefinition = nullptr;
+    ResetUpgradedWeapons();
     FlightEnemy = nullptr;
     FlightShotsUnderWay.Empty();
     LastKnownPosition = Beside;
@@ -5581,6 +5582,87 @@ void FCoreAthenaBotController::ResolveFlightShots(float Now)
         }
     }
 #endif
+}
+
+void FCoreAthenaBotController::UpgradeWeakestWeapon(TFunctionRef<UFortWeaponItemDefinition*(UFortWeaponItemDefinition*)> Upgrade, int32_t Rounds)
+{
+#if WITH_SERVER_CODE
+    int32_t Weakest = -1;
+    int32_t Chosen = -1;
+    float WeakestOrder = 0.0f;
+    float ChosenOrder = 0.0f;
+    UFortWeaponItemDefinition* Upgraded = nullptr;
+    for (int32_t Index = 0; Index < WeaponList.Num(); ++Index)
+    {
+        const float Order = static_cast<float>(WeaponList[Index].Rarity) + 0.9f * FMath::FRand();
+        if (Weakest < 0 || Order < WeakestOrder)
+        {
+            Weakest = Index;
+            WeakestOrder = Order;
+        }
+        if (Chosen < 0 || Order < ChosenOrder)
+        {
+            if (UFortWeaponItemDefinition* const Better = Upgrade(WeaponList[Index].WeaponDefinition))
+            {
+                Chosen = Index;
+                ChosenOrder = Order;
+                Upgraded = Better;
+            }
+        }
+    }
+    if (Weakest < 0)
+    {
+        return;
+    }
+    if (Chosen >= 0)
+    {
+        UFortWeaponItemDefinition* const Before = WeaponList[Chosen].WeaponDefinition;
+        UFortWeaponItemDefinition* const First = WeaponList[Chosen].FirstDefinition ? WeaponList[Chosen].FirstDefinition : Before;
+        ReplaceWeapon(Chosen, Upgraded, First);
+        static int32_t Logged = 0;
+        if (Logged++ < 60)
+        {
+            UE_LOG(LogAthenaBots, Log, TEXT("Air Royale bots: %s's chest upgrades %s to %s"), *BotName, *NameOf(Before), *NameOf(Upgraded));
+        }
+    }
+    if (UFortItemDefinition* const AmmoDefinition = WeaponList[Chosen >= 0 ? Chosen : Weakest].AmmoDefinition)
+    {
+        HeldCount(Ammo, AmmoDefinition) += Rounds;
+    }
+#endif
+}
+
+void FCoreAthenaBotController::ReplaceWeapon(int32_t Index, UFortWeaponItemDefinition* Definition, UFortWeaponItemDefinition* First)
+{
+#if WITH_SERVER_CODE
+    FCoreAthenaBotWeapon Weapon = GetWeaponInfo(Definition);
+    Weapon.ItemGuid = FGuid::NewGuid();
+    Weapon.LoadedAmmo = FMath::Max(Weapon.ClipSize, 1);
+    Weapon.bInfiniteAmmo = WeaponList[Index].bInfiniteAmmo;
+    Weapon.FirstDefinition = First;
+    if (ReloadIndex == Index)
+    {
+        CancelReload();
+    }
+    WeaponList[Index] = Weapon;
+    if (Index == EquippedIndex && !bPickaxeEquipped)
+    {
+        // Out of its hands: ManageWeapon takes the new one, once the bot isn't at a plane's guns.
+        StopFiring();
+        EquippedWeapon = nullptr;
+    }
+#endif
+}
+
+void FCoreAthenaBotController::ResetUpgradedWeapons()
+{
+    for (int32_t Index = 0; Index < WeaponList.Num(); ++Index)
+    {
+        if (UFortWeaponItemDefinition* const First = WeaponList[Index].FirstDefinition)
+        {
+            ReplaceWeapon(Index, First, nullptr);
+        }
+    }
 }
 
 void FCoreAthenaBotController::NoteAbilityWeapon(UFortWeaponItemDefinition* Definition)

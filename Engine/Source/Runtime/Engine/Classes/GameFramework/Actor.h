@@ -100,6 +100,8 @@ public:
     // What AActor::DispatchPhysicsCollisionHit broadcasts for each physics hit of a body that notifies them
     // (FActorHitSignature: SelfActor, OtherActor, NormalImpulse, Hit).
     DefineDynamicMulticastDelegateUProperty(OnActorHit)
+    // What AActor::NotifyActorBeginOverlap broadcasts (FActorBeginOverlapSignature: OverlappedActor, OtherActor).
+    DefineDynamicMulticastDelegateUProperty(OnActorBeginOverlap)
     DefineUFunction(GetTransform)
     DefineUFunction(GetActorBounds)
     DefineUFunction(K2_SetActorLocation)
