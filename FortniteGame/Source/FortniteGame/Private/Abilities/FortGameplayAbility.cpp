@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "Abilities/FortGameplayAbility.h"
+#include "Athena/AI/CoreAthenaBotManager.h"
 #include "Athena/FortAthenaVehicle.h"
 #include "Finder.h"
 #include "Hooks.h"
@@ -155,6 +156,12 @@ void UFortGameplayAbility::EquipAbilityWeapon(UFortWeaponItemDefinition* WeaponD
     AFortInventory* Inventory = PlayerController ? static_cast<AFortInventory*>(PlayerController->WorldInventory) : nullptr;
     if (!Inventory)
     {
+        // Core's player bots have a stock AAIController and no inventory: the bot takes the weapon itself.
+        FCoreAthenaBotManager* const Bots = !PlayerController ? FCoreAthenaBotManager::Get() : nullptr;
+        if (FCoreAthenaBotController* const Bot = Bots ? Bots->FindBot(reinterpret_cast<UObject*>(Pawn)) : nullptr)
+        {
+            Bot->NoteAbilityWeapon(WeaponDefinition);
+        }
         return;
     }
 

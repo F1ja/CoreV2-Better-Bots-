@@ -633,6 +633,10 @@ public:
     static bool MakeUniqueId(APlayerState* State, const FString& Id);
 
     void Tick(float Now, float DeltaSeconds);
+
+    // The weapon an ability gives whoever has it (UFortGameplayAbility::EquipAbilityWeapon), for a bot: Air Royale's planes
+    // give their pilot the guns this way, better ones with each upgrade.
+    void NoteAbilityWeapon(UFortWeaponItemDefinition* Definition);
     // The bot's team's score and place onto its player state (TeamScore, TeamScorePlacement), as the game mode's team
     // score update gives a player's (CoreV2 #953).
     void TakeTeamScore();
@@ -818,8 +822,21 @@ private:
     void FlyPlane(AFortAthenaVehicle* Plane, float Now, float DeltaSeconds);
     // A player on a wing who changed seats wants the controls: the bot leaves them. True once it did.
     bool GiveControlsBack(AFortAthenaVehicle* Plane, float Now);
-    // What stands around the plane, and the way out of it.
-    void LookAroundPlane(AFortAthenaVehicle* Plane, const FVector& Position, const FVector& Heading, float Speed, float Ceiling, float Now);
+    // The ground under the plane and ahead of it.
+    void LookAtGround(AFortAthenaVehicle* Plane, const FVector& Position, const FVector& Heading);
+    // Whether the way is clear, else the clear one that is closest to the wanted one (FlightDodge). TargetDistance: how far
+    // the upgrade is that it is lined up with, 0 for none.
+    void FindWayAhead(AFortAthenaVehicle* Plane, const FVector& Position, const FVector& Heading, float Speed, float WantedYaw, float WantedPitch, float Ceiling, float TargetDistance, float Now);
+    // The enemy plane worth shooting at, whether the pilot goes after it, and where to aim (FlightAimPoint).
+    void UpdateFlightEnemy(AFortAthenaVehicle* Plane, const FVector& Position, const FVector& Heading, float Range, float Now);
+    // The pilot's machine guns, and a rider's own gun from the wing.
+    AFortWeapon* TakePlaneGun(AFortAthenaVehicle* Plane, float Now);
+    void FirePlaneGun(AFortAthenaVehicle* Plane, const FVector& Position, const FVector& Nose, float Now, float DeltaSeconds);
+    void FireFromWing(AFortAthenaVehicle* Plane, float Now, float DeltaSeconds);
+    void AimAtFlightEnemy(const FVector& From, float ProjectileSpeed, float DeltaSeconds);
+    bool HoldsFlightTrigger(float Now);
+    void FireFlightShot(AFortAthenaVehicle* Plane, AFortWeapon* Weapon, const FVector& From, const FVector& Direction, float ProjectileSpeed, int32_t Pellets, float Now);
+    void ResolveFlightShots(float Now);
     // The floating upgrade worth flying to: the closest, medkits first once the plane is damaged.
     void PickFlightTarget(const FVector& Position, const FVector& Heading, const FVector& Center, float Radius, float Ceiling, float HealthPart, float Now);
     void FreeFalling(float Now);
@@ -1382,7 +1399,7 @@ private:
     // (Core's traced shot is used then).
     // Throwable: a throwable's throw, at ThrowSpeed under its own gravity, with its ability's explosion containers.
     bool FireProjectile(AFortWeapon* Weapon, const FVector& Start, const FVector& Direction, AActor* HomingTarget, bool bForShow = false, const FCoreAthenaBotThrowable* Throwable = nullptr,
-        float ThrowSpeed = 0.0f);
+        float ThrowSpeed = 0.0f, AActor** OutProjectile = nullptr);
     // The weapon's own fire: its primary fire ability (PrimaryAbilitySpecHandle), activated on the bot's ability system
     // as a player's input does, so the shot, its ammo, its hit and its effects are the game's. False when it didn't
     // activate (Core's shot is used then).
@@ -1700,6 +1717,40 @@ private:
     bool bFlightSprint = false;
     int32_t FlightBoosts = 0;
     int32_t FlightPickups = 0;
+    // Air Royale's shooting. FlightAimPoint is where the enemy will be when a shot gets there, from the velocity the bot
+    // believes it has.
+    struct FFlightShot
+    {
+        float Time = 0.0f;
+        FVector From;
+        FVector Direction;
+        TWeakObjectPtr<AFortAthenaVehicle> Target;
+        TWeakObjectPtr<AFortWeapon> Weapon;
+        int32_t Pellets = 1;
+        // The game's own projectile hits for itself: Core only checks that it does.
+        bool bGameHits = false;
+        float HealthBefore = 0.0f;
+    };
+    TArray<FFlightShot> FlightShotsUnderWay;
+    TWeakObjectPtr<AFortAthenaVehicle> FlightEnemy;
+    bool bFlightChase = false;
+    bool bFlightTrigger = false;
+    bool bFlightGunInHand = false;
+    float NextFlightEnemy = 0.0f;
+    float FlightEnemySeen = 0.0f;
+    float FlightFireFrom = 0.0f;
+    float FlightChaseUntil = 0.0f;
+    float FlightTriggerUntil = 0.0f;
+    float NextFlightShot = 0.0f;
+    float NextFlightGunTry = 0.0f;
+    float NextFlightWeaponChange = 0.0f;
+    FVector FlightAimPoint;
+    FVector FlightAimVelocity;
+    UFortWeaponItemDefinition* FlightGunDefinition = nullptr;
+    TWeakObjectPtr<AFortWeapon> FlightGun;
+    float FlightGunSpeed = 0.0f;
+    int32_t FlightShots = 0;
+    int32_t FlightHits = 0;
     // The player on the wing and their seat, to see them change it.
     FWeakObjectPtr FlightRider;
     int32_t FlightRiderSeat = -1;
