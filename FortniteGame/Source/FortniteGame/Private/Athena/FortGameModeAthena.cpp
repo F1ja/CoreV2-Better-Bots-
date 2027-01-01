@@ -15,6 +15,7 @@
 #include "Athena/FortAthenaAircraft.h"
 #include "Athena/FortAthenaMapInfo.h"
 #include "Athena/FortAthenaPlaylistBase.h"
+#include "Athena/FortAthenaSupplyDrop.h"
 #include "Athena/FortAthenaVehicle.h"
 #include "Athena/FortAthenaVehicleSpawner.h"
 #include "Athena/FortControllerComponent_MapDiscoverability.h"
@@ -100,6 +101,8 @@
 #include "GameFramework/GameStateBase.h"
 #include "GameFramework/Pawn.h"
 #include "GameFramework/PlayerState.h"
+#include "GameFramework/ProjectileMovementComponent.h"
+#include "GameplayEffect.h"
 #include "GameThread.h"
 #include "HAL/PlatformProcess.h"
 #include "HAL/IConsoleManager.h"
@@ -711,6 +714,12 @@ namespace
         // The circle the clients see from the bus (ShowLategameZone), and whether the build's own has taken over.
         FWeakObjectPtr LategamePreview;
         bool bLategameClosed = false;
+        // The match's looks at the storm's damage and the supply drops (UpdateLategame), the drops already sped up, when Core's
+        // next one comes, and the circle whose damage is set.
+        FTimerHandle LategameUpdateTimer;
+        TSet<FWeakObjectPtr> LategameDrops;
+        float LategameNextDrop = 0.0f;
+        int32_t LategameDamageCircle = -1;
         // The tick after OnCurrentPlaylistLoaded; before 4.4, CheckMatchPlaylist's.
         FTimerHandle PlaylistTimer;
         // 7.30+: the placed spawners' vehicles spawned while ShouldSpawnVehicle's gate was open, rolled the tick after
@@ -5142,6 +5151,119 @@ TArray<AFortGameModeAthena::FLategameItem> AFortGameModeAthena::PickLategameLoad
     return Items;
 }
 
+TArray<AFortGameModeAthena::FLategameItem> AFortGameModeAthena::PickLategameTraps()
+{
+    TArray<FLategameItem> Items;
+#if WITH_SERVER_CODE
+    // From the match's own loot tables, which name the traps the build has in Battle Royale.
+    TArray<FString> Seen;
+    TArray<UFortWorldItemDefinition*> LaunchPads;
+    TArray<UFortWorldItemDefinition*> JumpPads;
+    TArray<UFortWorldItemDefinition*> DirectionalPads;
+    TArray<UFortWorldItemDefinition*> DamageTraps;
+    const auto Sort = [&](const FString& Path, UFortWorldItemDefinition* Definition)
+    {
+        if (!Definition || Seen.Contains(Path))
+        {
+            return;
+        }
+        Seen.Add(Path);
+        if (Path.Contains(L"Launch_Pad"))
+        {
+            LaunchPads.Add(Definition);
+        }
+        else if (Path.Contains(L"Jump"))
+        {
+            (Path.Contains(L"Direction") ? DirectionalPads : JumpPads).Add(Definition);
+        }
+        else if (Path.Contains(L"Spikes") || Path.Contains(L"Electric"))
+        {
+            DamageTraps.Add(Definition);
+        }
+    };
+    if (UFortGameData* const GameData = FFortLootPackageData::StaticStruct() ? UFortAssetManager::Get().GetGameData() : nullptr)
+    {
+        for (UDataTable* const Table : GameData->GetLootPackageDataTables())
+        {
+            UScriptStruct* const RowStruct = Table ? static_cast<UScriptStruct*>(Table->RowStruct) : nullptr;
+            if (!RowStruct || !RowStruct->IsChildOf(FFortLootPackageData::StaticStruct()))
+            {
+                continue;
+            }
+            for (auto& Pair : Table->GetRowMap())
+            {
+                FFortLootPackageData* const Row = reinterpret_cast<FFortLootPackageData*>(Pair.Value);
+                if (!Row)
+                {
+                    continue;
+                }
+                const TAssetPtr<UFortItemDefinition>& Item = Row->ItemDefinition;
+                const FString Path = Item.ToStringReference().IsValid() ? Item.ToStringReference().ToString() : FString();
+                if (Path.Contains(L"/TID_") && Path.Contains(L"Athena"))
+                {
+                    Sort(Path, Cast<UFortWorldItemDefinition>(Item.LoadSynchronous()));
+                }
+            }
+        }
+    }
+    // What the tables leave out, by name. 🟡 The names are 1.8.2's, the folder is a best guess for 1.11.
+    const auto Load = [&Sort](const wchar_t* Name)
+    {
+        const FString Path = FString(L"/Game/Athena/Items/Traps/") + Name + L"." + Name;
+        Sort(Path, LoadObject<UFortWorldItemDefinition>(nullptr, *Path));
+    };
+    if (LaunchPads.Num() == 0)
+    {
+        Load(L"TID_Floor_Player_Launch_Pad_Athena");
+    }
+    if (JumpPads.Num() == 0)
+    {
+        Load(L"TID_Floor_Player_Jump_Pad_Athena");
+    }
+    if (DamageTraps.Num() == 0)
+    {
+        for (const wchar_t* const Name : { L"TID_Floor_Spikes_Athena_R_T03", L"TID_Wall_Electric_Athena_R_T03", L"TID_Ceiling_Electric_Single_Athena_R_T03" })
+        {
+            Load(Name);
+        }
+    }
+    const auto Give = [&Items](const TArray<UFortWorldItemDefinition*>& Choices)
+    {
+        UFortWorldItemDefinition* const Definition = Choices[FMath::RandHelper(Choices.Num())];
+        if (FLategameItem* const Held = Items.FindByPredicate([Definition](const FLategameItem& Item) { return Item.Definition == Definition; }))
+        {
+            ++Held->Count;
+            return;
+        }
+        Items.Add({ Definition, 1 });
+    };
+    const TArray<UFortWorldItemDefinition*>& Pads = JumpPads.Num() > 0 ? JumpPads : DirectionalPads;
+    if (LaunchPads.Num() > 0)
+    {
+        Give(LaunchPads);
+    }
+    if (Pads.Num() > 0)
+    {
+        Give(Pads);
+    }
+    for (int32_t Index = 0; Index < LategameTraps && DamageTraps.Num() > 0; ++Index)
+    {
+        Give(DamageTraps);
+    }
+    if (LaunchPads.Num() == 0 || Pads.Num() == 0 || DamageTraps.Num() == 0)
+    {
+        FString Names;
+        for (const FString& Path : Seen)
+        {
+            Names += L" " + Path;
+        }
+        UE_LOG(LogFortGameModeAthena, Error, TEXT("Lategame: this build has %d launch pads, %d jump pads and %d damage traps among:%s"), LaunchPads.Num(), Pads.Num(), DamageTraps.Num(),
+            Names.IsEmpty() ? L" none" : *Names);
+    }
+#endif
+    return Items;
+}
+
 bool AFortGameModeAthena::GetLategameZone(FVector& OutCenter, float& OutRadius) const
 {
     const TArray<FVector>& Centers = MatchEventsOf(this).LategameCenters;
@@ -5520,6 +5642,248 @@ static void MoveLategameStorm(AFortGameModeAthena* Athena)
 }
 #endif
 
+#if WITH_SERVER_CODE
+// The storm effect's own magnitudes before Lategame set them: the effect's defaults outlive the match.
+struct FSavedStormDamage
+{
+    FScalableFloat* Magnitude;
+    UCurveTable* CurveTable;
+    float Value;
+};
+static TArray<FSavedStormDamage> SavedStormDamage;
+static FWeakObjectPtr SavedStormEffect;
+
+static void RestoreStormDamage()
+{
+    if (SavedStormDamage.Num() == 0)
+    {
+        return;
+    }
+    if (SavedStormEffect.Get())
+    {
+        for (const FSavedStormDamage& Saved : SavedStormDamage)
+        {
+            FCurveTableRowHandle& Curve = Saved.Magnitude->Curve;
+            Curve.CurveTable = Saved.CurveTable;
+            Saved.Magnitude->Value = Saved.Value;
+        }
+    }
+    SavedStormDamage.Empty();
+    SavedStormEffect = nullptr;
+}
+
+// The storm takes Damage a second, from players and bots alike: the game mode's storm effect reads its magnitudes each time it
+// runs (FCoreAthenaBotManager::GetStormDamagePerSecond works the bots' out from the same ones). They are a share of the
+// target's MaxHealth, 100 in Battle Royale, or the damage itself, each scaled by a row at the circle's level.
+static void SetLategameStormDamage(AFortGameModeAthena* Athena, float Damage)
+{
+    constexpr float MaxHealth = 100.0f;
+    UClass* const EffectClass = AFortGameModeAthena::HasOutsideSafeZoneEffect() ? static_cast<UClass*>(Athena->GE_OutsideSafeZone) : nullptr;
+    UGameplayEffect* const Effect = EffectClass && UGameplayEffect::HasExecutions() ? Cast<UGameplayEffect>(EffectClass->GetDefaultObject()) : nullptr;
+    UClass* const DamageSet = FindObject<UClass>(nullptr, L"/Script/FortniteGame.FortDamageSet");
+    UProperty* const BaseDamage = DamageSet ? DamageSet->FindPropertyByName(FName(L"OutgoingBaseDamage", FNAME_Find)) : nullptr;
+    if (SavedStormEffect.Get() != reinterpret_cast<UObject*>(EffectClass))
+    {
+        RestoreStormDamage();
+        SavedStormDamage.Empty();
+        SavedStormEffect = FWeakObjectPtr(reinterpret_cast<UObject*>(EffectClass));
+    }
+    int32_t Set = 0;
+    const float Period = Effect ? static_cast<const FScalableFloat&>(Effect->Period).GetValueAtLevel(0.0f) : 0.0f;
+    if (Effect && BaseDamage && Period > 0.0f)
+    {
+        TStructArray<FGameplayEffectExecutionDefinition>& Executions = Effect->Executions;
+        for (int32_t Index = 0; Index < Executions.Num(); ++Index)
+        {
+            TStructArray<FGameplayEffectExecutionScopedModifierInfo>& Modifiers = Executions[Index].CalculationModifiers;
+            for (int32_t ModifierIndex = 0; ModifierIndex < Modifiers.Num(); ++ModifierIndex)
+            {
+                const FGameplayEffectAttributeCaptureDefinition& Captured = Modifiers[ModifierIndex].CapturedAttribute;
+                if (static_cast<const FGameplayAttribute&>(Captured.AttributeToCapture).GetUProperty() != BaseDamage)
+                {
+                    continue;
+                }
+                FGameplayEffectModifierMagnitude& Modifier = Modifiers[ModifierIndex].ModifierMagnitude;
+                const bool bScalable = Modifier.MagnitudeCalculationType == EGameplayEffectMagnitudeCalculation::GetScalableFloat();
+                if (!bScalable && !(Modifier.MagnitudeCalculationType == EGameplayEffectMagnitudeCalculation::GetAttributeBased() && FGameplayEffectModifierMagnitude::HasAttributeBasedMagnitude()))
+                {
+                    continue;
+                }
+                FScalableFloat* Magnitude = nullptr;
+                if (bScalable)
+                {
+                    Magnitude = &static_cast<FScalableFloat&>(Modifier.ScalableFloatMagnitude);
+                }
+                else
+                {
+                    Magnitude = &static_cast<FScalableFloat&>(static_cast<FAttributeBasedFloat&>(Modifier.AttributeBasedMagnitude).Coefficient);
+                }
+                FCurveTableRowHandle& Curve = Magnitude->Curve;
+                if (!SavedStormDamage.ContainsByPredicate([Magnitude](const FSavedStormDamage& Saved) { return Saved.Magnitude == Magnitude; }))
+                {
+                    SavedStormDamage.Add({ Magnitude, Curve.CurveTable, Magnitude->Value });
+                }
+                Curve.CurveTable = nullptr;
+                Magnitude->Value = Damage * Period / (bScalable ? 1.0f : MaxHealth);
+                ++Set;
+            }
+        }
+    }
+    if (Set == 0)
+    {
+        UE_LOG(LogFortGameModeAthena, Error, TEXT("Lategame: the storm keeps the build's damage, %s isn't one Core can set"), *GetNameSafe(reinterpret_cast<UObject*>(EffectClass)));
+        return;
+    }
+    UE_LOG(LogFortGameModeAthena, Log, TEXT("Lategame: circle %d, the storm takes %.0f a second"), static_cast<int32_t>(Athena->SafeZonePhase), Damage);
+}
+
+// What the build drops: the class a supply drop info gives, else the loaded class nothing else is made from.
+static UClass* FindSupplyDropClass()
+{
+    UClass* const Base = AFortAthenaSupplyDrop::StaticClass();
+    if (!Base)
+    {
+        return nullptr;
+    }
+    if (UFortSupplyDropInfo::HasSupplyDropClass())
+    {
+        for (TObjectIterator<UFortSupplyDropInfo> It; It; ++It)
+        {
+            UClass* const Class = (*It)->SupplyDropClass;
+            if (Class && Class->IsChildOf(Base))
+            {
+                return Class;
+            }
+        }
+    }
+    UClass* Found = nullptr;
+    for (TObjectIterator<UClass> It; It; ++It)
+    {
+        UClass* const Class = *It;
+        const FString Name = Class->GetName();
+        if (Class != Base && Class->IsChildOf(Base) && Name.StartsWith(L"AthenaSupplyDrop") && !Name.Contains(L"Llama") && (!Found || Class->IsChildOf(Found)))
+        {
+            Found = Class;
+        }
+    }
+    return Found;
+}
+
+// One of Core's supply drops, on the ground inside the circle the storm is closing to: AthenaSupplyDrop's Blueprint starts itself
+// in the sky over where it is spawned (the build spawns its own on the ground, 3.3 0xA03800) 🟡 1.11's wasn't read.
+static void SpawnLategameDrop(AFortGameModeAthena* Athena)
+{
+    const TArray<FVector>& Centers = MatchEventsOf(Athena).LategameCenters;
+    const int32_t Circle = FMath::Clamp(static_cast<int32_t>(Athena->SafeZonePhase), 1, static_cast<int32_t>(std::size(AFortGameModeAthena::LategameCircles)) - 1);
+    const float Radius = AFortGameModeAthena::LategameCircles[Circle].Radius * 0.8f;
+    if (!Centers.IsValidIndex(Circle) || Radius <= 0.0f)
+    {
+        return;
+    }
+    UClass* const DropClass = FindSupplyDropClass();
+    if (!DropClass)
+    {
+        UE_LOG(LogFortGameModeAthena, Error, TEXT("Lategame: no supply drop class is loaded, none of Core's supply drops"));
+        return;
+    }
+    constexpr int32_t Attempts = 10;
+    for (int32_t Attempt = 0; Attempt < Attempts; ++Attempt)
+    {
+        const float Angle = FMath::FRand() * 2.0f * 3.14159265f;
+        const float Distance = Radius * FMath::Sqrt(FMath::FRand());
+        const FVector Top(Centers[Circle].X + FMath::Cos(Angle) * Distance, Centers[Circle].Y + FMath::Sin(Angle) * Distance, 30000.0f);
+        FVector Ground;
+        if (!UKismetSystemLibrary::LineTraceSingle(Athena, Top, FVector(Top.X, Top.Y, -5000.0f), 0, false, false, Ground))
+        {
+            continue;
+        }
+        FTransform Transform;
+        Transform.SetLocation(Ground);
+        FActorSpawnParameters SpawnInfo;
+        SpawnInfo.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+        AActor* const Drop = Athena->GetWorld()->SpawnActor(DropClass, &Transform, SpawnInfo);
+        const float Height = Drop ? Drop->GetTransform().GetLocation().Z - Ground.Z : 0.0f;
+        UE_LOG(LogFortGameModeAthena, Log, TEXT("Lategame: supply drop %s over (%.0f, %.0f, %.0f) in circle %d, %.0f above the ground"), *GetNameSafe(Drop), Ground.X, Ground.Y, Ground.Z, Circle, Height);
+        return;
+    }
+    UE_LOG(LogFortGameModeAthena, Warning, TEXT("Lategame: no ground for a supply drop in circle %d"), Circle);
+}
+
+// A supply drop's Blueprint sets its projectile movement going once, at a constant speed, which its replicated movement carries to
+// the clients. The build's own drops are sped up too.
+static void SpeedUpLategameDrops(AFortGameModeAthena* Athena)
+{
+    TSet<FWeakObjectPtr>& Done = MatchEventsOf(Athena).LategameDrops;
+    if (!AFortAthenaSupplyDrop::StaticClass() || !UProjectileMovementComponent::StaticClass())
+    {
+        return;
+    }
+    for (AActor* const Drop : UGameplayStatics::GetAllActorsOfClass(Athena, AFortAthenaSupplyDrop::StaticClass()))
+    {
+        const FWeakObjectPtr Key(reinterpret_cast<UObject*>(Drop));
+        if (Drop->IsPendingKill() || Done.Contains(Key))
+        {
+            continue;
+        }
+        for (UActorComponent* const Component : Drop->GetComponentsByClass(UProjectileMovementComponent::StaticClass()))
+        {
+            UProjectileMovementComponent* const Movement = static_cast<UProjectileMovementComponent*>(Component);
+            const FVector Velocity = Movement->Velocity;
+            if (Velocity.Z > -1.0f)
+            {
+                continue;
+            }
+            constexpr float Speed = AFortGameModeAthena::LategameDropSpeed;
+            if (Movement->MaxSpeed > 0.0f)
+            {
+                Movement->MaxSpeed = Movement->MaxSpeed * Speed;
+            }
+            Movement->Velocity = Velocity * Speed;
+            Drop->ForceNetUpdate();
+            Done.Add(Key);
+            UE_LOG(LogFortGameModeAthena, Log, TEXT("Lategame: %s falls at %.0f instead of %.0f, from Z %.0f"), *Drop->GetName(), -Velocity.Z * Speed, -Velocity.Z, Drop->GetTransform().GetLocation().Z);
+            break;
+        }
+    }
+}
+
+// Once a second from the bus to the end: nothing on 1.11 tells when a circle comes (OnSafeZoneUpdated is 4.1's) or a supply drop
+// starts to fall.
+static void UpdateLategame(AFortGameModeAthena* Athena)
+{
+    constexpr float Interval = 1.0f;
+    AFortGameStateAthena* const GameState = AthenaGameStateOf(Athena);
+    if (!AFortGameModeAthena::IsLategame() || !GameState || GameState->GamePhase >= EAthenaGamePhase::GetEndGame())
+    {
+        return;
+    }
+    FMatchEvents& Events = MatchEventsOf(Athena);
+    constexpr int32_t NumCircles = static_cast<int32_t>(std::size(AFortGameModeAthena::LategameCircles));
+    const int32_t Circle = FMath::Clamp(static_cast<int32_t>(Athena->SafeZonePhase), 0, NumCircles - 1);
+    if (Circle != Events.LategameDamageCircle)
+    {
+        Events.LategameDamageCircle = Circle;
+        SetLategameStormDamage(Athena, AFortGameModeAthena::LategameCircles[Circle].Damage);
+    }
+    const float Now = Athena->GetWorld()->GetTimeSeconds();
+    if (Events.LategameBusStart > 0.0f)
+    {
+        constexpr float BusTime = AFortGameModeAthena::LategameBusLead + 2.0f * AFortGameModeAthena::LategameBusReach / AFortGameModeAthena::LategameBusSpeed;
+        if (Events.LategameNextDrop <= 0.0f)
+        {
+            Events.LategameNextDrop = Events.LategameBusStart + BusTime + AFortGameModeAthena::LategameFirstDrop;
+        }
+        if (Now >= Events.LategameNextDrop)
+        {
+            Events.LategameNextDrop = Now + AFortGameModeAthena::LategameDropInterval;
+            SpawnLategameDrop(Athena);
+        }
+    }
+    SpeedUpLategameDrops(Athena);
+    SetGameModeTimer(Athena, Events.LategameUpdateTimer, Interval, &UpdateLategame);
+}
+#endif
+
 void AFortGameModeAthena::PrepareLategame()
 {
 #if WITH_SERVER_CODE
@@ -5578,7 +5942,9 @@ void AFortGameModeAthena::ScheduleLategameLoadout(AFortPlayerController* Player)
             return;
         }
         FString Given;
-        for (const FLategameItem& Item : PickLategameLoadout())
+        TArray<FLategameItem> Items = PickLategameLoadout();
+        Items.Append(PickLategameTraps());
+        for (const FLategameItem& Item : Items)
         {
             UFortKismetLibrary::K2_GiveItemToPlayer(Player, Item.Definition, Item.Count, false, 1, true, true);
             Given += FString::Printf(TEXT("%s%d %s"), Given.IsEmpty() ? TEXT("") : TEXT(", "), Item.Count, *Item.Definition->GetName());
@@ -6396,6 +6762,10 @@ static void RunGamePhase(AFortGameModeAthena* Athena)
         SplitPlaygroundTeams(Athena);
     }
 #if WITH_SERVER_CODE
+    if (!AFortGameModeAthena::IsLategame())
+    {
+        RestoreStormDamage();
+    }
     if (AFortGameModeAthena::IsLategame() && Phase >= EAthenaGamePhase::GetAircraft() && Phase < EAthenaGamePhase::GetEndGame())
     {
         if (!Events.bLategameTeams)
@@ -6404,6 +6774,10 @@ static void RunGamePhase(AFortGameModeAthena* Athena)
             SplitPlaygroundTeams(Athena);
         }
         Athena->PrepareLategame();
+        if (!Events.LategameUpdateTimer.IsValid())
+        {
+            UpdateLategame(Athena);
+        }
         if (Phase == EAthenaGamePhase::GetSafeZones() && !Events.LategameTimer.IsValid())
         {
             MoveLategameStorm(Athena);

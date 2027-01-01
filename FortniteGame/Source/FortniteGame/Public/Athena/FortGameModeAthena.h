@@ -462,9 +462,16 @@ public:
         float WaitTime;
         float ShrinkTime;
         float Radius;
+        // The storm's damage a second until the next circle comes.
+        float Damage;
     };
-    static constexpr FLategameCircle LategameCircles[] = { { 1.0f, 1.0f, 24000.0f }, { 60.0f, 40.0f, 14000.0f }, { 45.0f, 40.0f, 8000.0f }, { 35.0f, 35.0f, 4500.0f },
-        { 25.0f, 30.0f, 2500.0f }, { 20.0f, 25.0f, 1200.0f }, { 15.0f, 25.0f, 0.0f } };
+    static constexpr FLategameCircle LategameCircles[] = { { 1.0f, 1.0f, 24000.0f, 5.0f }, { 60.0f, 40.0f, 14000.0f, 5.0f }, { 45.0f, 40.0f, 8000.0f, 8.0f },
+        { 35.0f, 35.0f, 4500.0f, 10.0f }, { 25.0f, 30.0f, 2500.0f, 10.0f }, { 20.0f, 25.0f, 1200.0f, 10.0f }, { 15.0f, 25.0f, 0.0f, 10.0f } };
+    // Core's supply drops, beside the build's: how long after the bus has crossed the zone the first comes, the time between
+    // two, and how many times as fast as the build's own they all fall.
+    static constexpr float LategameFirstDrop = 20.0f;
+    static constexpr float LategameDropInterval = 40.0f;
+    static constexpr float LategameDropSpeed = 3.0f;
     // The bus: its speed, how long it flies before the doors open, and how far either side of the zone's centre they are.
     static constexpr float LategameBusSpeed = 2500.0f;
     static constexpr float LategameBusLead = 10.0f;
@@ -480,6 +487,9 @@ public:
     // launcher, a shield item or a healing item or both (the guns but the pump rare or better), with their ammo and the
     // materials.
     static TArray<FLategameItem> PickLategameLoadout();
+    // A launch pad, a jump pad and LategameTraps damage traps of any kind, for players (a bot places none).
+    static TArray<FLategameItem> PickLategameTraps();
+    static constexpr int32_t LategameTraps = 3;
     // Server: puts the zone, the storm's circles and the bus, once it is there, where the mode has them. Safe to call again.
     void PrepareLategame();
     // The first circle, once PrepareLategame picked it.
