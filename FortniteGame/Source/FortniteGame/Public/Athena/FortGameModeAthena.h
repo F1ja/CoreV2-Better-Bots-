@@ -405,7 +405,7 @@ public:
 
     // Core's Playground on 1.11 (CL-3807424), which has no such playlist nor any respawn in a match: on a Battle Royale server
     // started with -CorePlayground, a match of the Shooting Test #1 queue (PlaygroundPlaylistId; 2.4's, 1.11 has no mode for
-    // it), and with -CorePlayground=All any match. Known from the match's assignment on. Everyone against everyone, up to PlaygroundMaxPlayers; a player who dies comes back
+    // it), and with -CorePlayground=All any match. Known from the match's assignment on. Everyone against everyone, up to PlaygroundMaxPlayers (a full Battle Royale match); a player who dies comes back
     // over that place PlaygroundRespawnDelay seconds later with their inventory, unless the storm killed them; the storm is
     // slowed to close at PlaygroundStormLength and the match ends at PlaygroundLength, both from the bus on; every placed
     // chest is there; chests and floor loot have rarer weapons, more shields and PlaygroundAmmoMultiplier times the ammo;
@@ -413,7 +413,7 @@ public:
     // shield, and a player comes back with PlaygroundRespawnShield.
     static bool IsPlayground();
     static constexpr int32_t PlaygroundPlaylistId = 15;
-    static constexpr int32_t PlaygroundMaxPlayers = 16;
+    static constexpr int32_t PlaygroundMaxPlayers = 100;
     static constexpr float PlaygroundRespawnDelay = 5.0f;
     static constexpr float PlaygroundLength = 3600.0f;
     static constexpr float PlaygroundStormLength = 3300.0f;
